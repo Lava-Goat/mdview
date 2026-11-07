@@ -1,0 +1,60 @@
+mdview 1.1
+
+A native macOS document app for reading and editing Markdown.
+
+Use Preview for reading, Edit to write directly on the rendered page, or
+Source for the Markdown text. Typography in the toolbar (Command-comma)
+controls typeface, size, line spacing, page width, and light/dark appearance.
+Choose Installed Font… in the typeface menu opens the native macOS Fonts
+panel, with all available font families and styles. You can also choose
+View > Choose Display Font… (Command-T). Your chosen face persists across
+documents and launches; the curated presets and Reset remain available.
+The Format menu and toolbar support headings, bold, italic, strikethrough,
+inline/fenced code, quotes, lists, checklists, links, images, and tables.
+Use the outline to navigate headings. Find is Command-F; Print is Command-P.
+
+Documents use standard macOS Open, Save, Save As, Duplicate, Rename,
+Move, recent documents, autosave, versioning, and multiple windows/tabs.
+Unchanged documents preserve their original bytes, including BOMs and
+line endings. Edited documents are saved as UTF-8 Markdown. Visual edits
+may normalize the Markdown spelling of the block being edited. Unmodified
+blocks retain their source. Raw HTML, front matter, and unsupported
+extensions are preserved as inert content and can be edited in Source.
+Images resolve relative to the document; local images must live inside
+its folder (or a descendant). Inline scripts in Markdown do not execute.
+
+Installation
+The completed app is installed at /Applications/mdview.app and registered
+as this Mac's default Markdown app. For another installation, extract
+mdview.zip, drag mdview.app to Applications, then use mdview > Make Default
+Markdown App. This is Apple Development signed using the local Xcode
+account, with hardened runtime. It is not notarized for public distribution.
+It is universal (Apple silicon and Intel), targeting macOS 14 or newer.
+Actual native UI tests ran on this Apple silicon Mac with macOS 27.0.1.
+
+Build from source
+Open mdview.xcodeproj in Xcode and select the mdview scheme.
+The compiled editor is included at mdview/Editor for immediate Xcode builds.
+To regenerate everything, install Xcode, Node/npm, and XcodeGen, then run:
+  ./Scripts/build.sh
+The script installs locked npm packages, bundles the offline editor,
+regenerates the Xcode project, and builds a signed universal Release app.
+Build output stays in .build/DerivedData inside the checkout. To use another
+location, set MDVIEW_DERIVED_DATA for both build.sh and install.sh.
+It uses the development team selected on this machine, 7229RDFA76.
+Adjust DEVELOPMENT_TEAM in project.yml to use a different account.
+To install a freshly built version, quit mdview and run:
+  ./Scripts/install.sh
+
+Tests
+  (cd WebEditor && npm ci && npm test)
+  xcodebuild -project mdview.xcodeproj -scheme mdview \
+    -destination 'platform=macOS,arch=arm64' test
+
+Architecture
+AppKit/NSDocument handles native windows, controls, menus, persistence,
+printing, and file registration. A bundled ProseMirror editor in WKWebView
+handles structured rich editing and Markdown conversion. NSTextView
+provides the optional source editor. No server or network connection is
+needed for the editor. Remote images/links may access the network.
+Open-source licenses are bundled in the app and editor directory.

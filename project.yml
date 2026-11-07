@@ -1,0 +1,67 @@
+name: mdview
+options:
+  bundleIdPrefix: com.jonerik
+  deploymentTarget:
+    macOS: '14.0'
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    MACOSX_DEPLOYMENT_TARGET: '14.0'
+    DEVELOPMENT_TEAM: 7229RDFA76
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: Apple Development
+    ENABLE_HARDENED_RUNTIME: YES
+    ENABLE_APP_SANDBOX: NO
+    PRODUCT_NAME: mdview
+    MARKETING_VERSION: '1.1'
+    CURRENT_PROJECT_VERSION: '2'
+    COMBINE_HIDPI_IMAGES: YES
+targets:
+  mdview:
+    type: application
+    platform: macOS
+    sources:
+      - path: mdview
+        excludes:
+          - Info.plist
+          - Editor
+      - path: mdview/Editor
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jonerik.mdview
+        INFOPLIST_FILE: mdview/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - sdk: AppKit.framework
+      - sdk: WebKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+  mdviewTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: mdview
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jonerik.mdview.tests
+        PRODUCT_NAME: mdviewTests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  mdview:
+    build:
+      targets:
+        mdview: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+    test:
+      config: Debug
+      targets:
+        - mdviewTests

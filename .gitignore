@@ -1,0 +1,7 @@
+.DS_Store
+DerivedData/
+.build/
+*.xcuserstate
+xcuserdata/
+WebEditor/node_modules/
+WebEditor/dist/
