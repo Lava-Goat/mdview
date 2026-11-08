@@ -4,12 +4,16 @@ A native macOS document app for reading and editing Markdown.
 
 Use Preview for reading, Edit to write directly on the rendered page, or
 Source for the Markdown text (Command-1, 2, 3). Typography in the toolbar
-(also mdview > Settings…, Command-comma) controls typeface, size, line
-spacing, page width, and light/dark appearance. Choose Installed Font… in
-the typeface menu opens the native macOS Fonts panel, with all available
-font families and styles. You can also choose View > Choose Display Font…
-(Command-T). Your chosen face persists across documents and launches; the
-curated presets and Reset remain available.
+(also mdview > Settings…, Command-comma) controls the reading view's
+typeface, size, line spacing, page width, and light/dark appearance, and
+separately the Source view's typeface, size, and line spacing, so source
+can be set in SF Mono, the system font, a serif, or any installed face.
+Choose Installed Font… in either typeface menu opens the native macOS
+Fonts panel; View > Choose Reading Font… (Command-T) opens it for the
+view you are looking at. Settings persist across documents and launches.
+The Style menu at the top of the popover, and View > Typography Style,
+save the whole set of settings under a name and switch between saved
+styles; a few starter styles are included and can be changed or deleted.
 The Format menu and toolbar support headings, bold, italic, strikethrough,
 inline code (Shift-Command-E), fenced code, quotes, lists, checklists,
 links, images, and tables. Drop a Markdown file on a window to open it;

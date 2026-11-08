@@ -4,7 +4,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let styleMenu = NSMenu(title: "Typography Style")
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -156,7 +157,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.addItem(menuItem)
         }
         view.addItem(.separator())
-        view.addItem(item("Choose Display Font…", #selector(DisplayFontController.showFonts(_:)), "t", target: DisplayFontController.shared))
+        view.addItem(item("Choose Reading Font…", #selector(MarkdownWindowController.chooseFont(_:)), "t"))
+        let styleItem = NSMenuItem(title: "Typography Style", action: nil, keyEquivalent: "")
+        styleMenu.delegate = self
+        styleItem.submenu = styleMenu
+        view.addItem(styleItem)
         view.addItem(item("Increase Text Size", #selector(MarkdownWindowController.increaseTextSize(_:)), "+"))
         view.addItem(item("Decrease Text Size", #selector(MarkdownWindowController.decreaseTextSize(_:)), "-"))
         view.addItem(item("Actual Text Size", #selector(MarkdownWindowController.resetTextSize(_:)), "0"))
@@ -177,6 +182,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         help.addItem(item("mdview Help", #selector(showGuide(_:)), "?", target: self))
         NSApp.helpMenu = help
     }
+    // The style submenu lists the saved styles each time it opens, with the active one checked.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === styleMenu else { return }
+        menu.removeAllItems()
+        let current = TypographyStyles.current?.name
+        for style in TypographyStyles.all {
+            let entry = item(style.name, #selector(applyTypographyStyle(_:)), target: self)
+            entry.representedObject = style.name
+            entry.state = style.name == current ? .on : .off
+            menu.addItem(entry)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("Save Current Settings as Style…", #selector(saveTypographyStyle(_:)), target: self))
+    }
+    @objc private func applyTypographyStyle(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let style = TypographyStyles.all.first(where: { $0.name == name }) else { return }
+        TypographyStyles.apply(style)
+    }
+    @objc private func saveTypographyStyle(_ sender: Any?) { TypographyStyles.promptToSave(on: NSApp.mainWindow) }
     @objc private func makeDefault(_ sender: Any?) {
         var types: [UTType] = [UTType("net.daringfireball.markdown"), UTType("public.markdown"), UTType(filenameExtension: "md")].compactMap { $0 }
         types = Array(Set(types))

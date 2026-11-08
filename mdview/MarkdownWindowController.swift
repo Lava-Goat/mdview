@@ -401,6 +401,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         isLoadingSource = true
         sourceText.string = text
         sourceText.undoManager?.removeAllActions()
+        applySourceTypography()
         isLoadingSource = false
         sourceUsesCRLF = text.contains("\r\n")
         if mode == 2 { updateSourceStatus() }
@@ -679,11 +680,26 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     private func applyAppearance() {
         let settings = TypographySettings.current
         js("setAppearance", [settings])
-        sourceText.font = .monospacedSystemFont(ofSize: CGFloat(max(8,(settings["fontSize"] as? Double ?? 18)-3)), weight: .regular)
+        applySourceTypography(settings)
         sourceText.textColor = .textColor; sourceText.backgroundColor = .textBackgroundColor
         let theme = settings["theme"] as? String ?? "system"
         window?.appearance = theme == "light" ? NSAppearance(named: .aqua) : theme == "dark" ? NSAppearance(named: .darkAqua) : nil
     }
+    /// The source editor has its own typeface, size and line spacing. A plain-text view
+    /// takes the font for all its text; the paragraph style must be applied to the storage too.
+    private func applySourceTypography(_ settings: [String: Any] = TypographySettings.current) {
+        let font = TypographySettings.font(for: .source)
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = CGFloat(settings["sourceLineHeight"] as? Double ?? 1.45)
+        sourceText.font = font
+        sourceText.defaultParagraphStyle = style
+        sourceText.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: NSColor.textColor]
+        if let storage = sourceText.textStorage, storage.length > 0 {
+            storage.addAttributes([.font: font, .paragraphStyle: style], range: NSRange(location: 0, length: storage.length))
+        }
+    }
+    /// The Fonts panel edits whichever view is showing: the source editor in Source view, else the reading view.
+    @objc func chooseFont(_ sender: Any?) { DisplayFontController.shared.showFonts(for: mode == 2 ? .source : .reading, sender: sender) }
     @objc func increaseTextSize(_ sender: Any?) { TypographySettings.set("fontSize", min(144,(TypographySettings.current["fontSize"] as? Double ?? 18)+1)) }
     @objc func decreaseTextSize(_ sender: Any?) { TypographySettings.set("fontSize", max(6,(TypographySettings.current["fontSize"] as? Double ?? 18)-1)) }
     @objc func resetTextSize(_ sender: Any?) { TypographySettings.set("fontSize", 18.0) }
@@ -733,6 +749,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         case #selector(toggleOutline(_:)):
             menuItem.title = split.splitViewItems[0].isCollapsed ? "Show Outline" : "Hide Outline"; return true
         case #selector(selectMode(_:)): menuItem.state = menuItem.tag == mode ? .on : .off; return true
+        case #selector(chooseFont(_:)): menuItem.title = mode == 2 ? "Choose Source Font…" : "Choose Reading Font…"; return true
         case #selector(formatCommand(_:)), #selector(insertLink(_:)), #selector(insertImage(_:)):
             return mode != 2
         default: return true

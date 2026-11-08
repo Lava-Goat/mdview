@@ -162,3 +162,69 @@ final class SourceOutlineTests: XCTestCase {
         XCTAssertEqual(MarkdownWindowController.readingStatus(words: 660), "660 words  ·  3 min read")
     }
 }
+
+@MainActor
+final class TypographyTests: XCTestCase {
+    private let suite = "com.jonerik.mdview.tests.typography"
+    override func setUp() {
+        super.setUp()
+        TypographySettings.store = UserDefaults(suiteName: suite)!
+        TypographySettings.store.removePersistentDomain(forName: suite)
+    }
+    override func tearDown() {
+        TypographySettings.store.removePersistentDomain(forName: suite)
+        TypographySettings.store = .standard
+        super.tearDown()
+    }
+
+    func testPresetsAndInstalledFacesResolve() {
+        XCTAssertEqual(TypographySettings.resolvedFont(family: "mono", face: "", size: 15).pointSize, 15)
+        XCTAssertTrue(TypographySettings.resolvedFont(family: "mono", face: "", size: 15).isFixedPitch)
+        XCTAssertFalse(TypographySettings.resolvedFont(family: "sans", face: "", size: 15).isFixedPitch, "The system font must be available for the source view too.")
+        XCTAssertEqual(TypographySettings.resolvedFont(family: "Menlo", face: "", size: 13).familyName, "Menlo")
+        XCTAssertEqual(TypographySettings.resolvedFont(family: "No Such Family", face: "No Such Face", size: 12).pointSize, 12)
+    }
+
+    func testSourceViewHasItsOwnDefaults() {
+        XCTAssertEqual(TypographySettings.current["sourceFontFamily"] as? String, "mono")
+        XCTAssertEqual(TypographySettings.current["sourceFontSize"] as? Double, 15)
+        XCTAssertTrue(TypographySettings.font(for: .source).isFixedPitch)
+        TypographySettings.set("sourceFontFamily", "sans")
+        XCTAssertFalse(TypographySettings.font(for: .source).isFixedPitch)
+        XCTAssertTrue(TypographySettings.font(for: .reading).pointSize == 18, "Changing the source font must not touch the reading font.")
+    }
+
+    func testChoosingAFamilyClearsTheInstalledFaceForThatTargetOnly() {
+        TypographySettings.setFont(NSFont(name: "Menlo-Bold", size: 14)!, for: .source)
+        TypographySettings.setFont(NSFont(name: "Georgia-Italic", size: 20)!, for: .reading)
+        TypographySettings.set("sourceFontFamily", "mono")
+        XCTAssertEqual(TypographySettings.current["sourceFontFace"] as? String, "")
+        XCTAssertEqual(TypographySettings.current["fontFace"] as? String, "Georgia-Italic")
+    }
+
+    func testStylesSaveApplyMatchAndDelete() {
+        XCTAssertEqual(TypographyStyles.all.map(\.name), ["Default", "Paper", "Night Reading", "Compact"], "Starter styles are seeded once.")
+        TypographySettings.set("fontSize", 24.0)
+        TypographySettings.set("sourceFontFamily", "sans")
+        TypographyStyles.save("  Big and Plain  ")
+        XCTAssertEqual(TypographyStyles.current?.name, "Big and Plain")
+        TypographySettings.set("fontSize", 25.0)
+        XCTAssertNil(TypographyStyles.current, "Edited settings no longer match the saved style.")
+        XCTAssertEqual(TypographyStyles.lastApplied?.name, "Big and Plain")
+        TypographyStyles.apply(TypographyStyles.all.first { $0.name == "Big and Plain" }!)
+        XCTAssertEqual(TypographySettings.current["fontSize"] as? Double, 24)
+        XCTAssertEqual(TypographySettings.current["sourceFontFamily"] as? String, "sans")
+        TypographyStyles.apply(TypographyStyles.all.first { $0.name == "Default" }!)
+        XCTAssertEqual(TypographySettings.current["sourceFontFamily"] as? String, "mono")
+        TypographyStyles.delete("Big and Plain")
+        XCTAssertFalse(TypographyStyles.all.contains { $0.name == "Big and Plain" })
+        XCTAssertEqual(TypographyStyles.current?.name, "Default")
+    }
+
+    func testSavingWithAnExistingNameReplacesIt() {
+        TypographySettings.set("contentWidth", 800.0)
+        TypographyStyles.save("Paper")
+        XCTAssertEqual(TypographyStyles.all.filter { $0.name == "Paper" }.count, 1)
+        XCTAssertEqual(TypographyStyles.all.first { $0.name == "Paper" }?.settings["contentWidth"] as? Double, 800)
+    }
+}
