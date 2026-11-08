@@ -36,28 +36,52 @@ extensions are preserved as inert content and can be edited in Source.
 Images resolve relative to the document; local images must live inside
 its folder (or a descendant). Inline scripts in Markdown do not execute.
 
-Installation
-The completed app is installed at /Applications/mdview.app and registered
-as this Mac's default Markdown app. For another installation, extract
-mdview.zip, drag mdview.app to Applications, then use mdview > Make Default
-Markdown App. This is Apple Development signed using the local Xcode
-account, with hardened runtime. It is not notarized for public distribution.
-It is universal (Apple silicon and Intel), targeting macOS 14 or newer.
-Actual native UI tests ran on this Apple silicon Mac with macOS 27.0.1.
+Requirements
+mdview runs on macOS 14 or later, on Apple silicon or Intel. There is no
+prebuilt download, so build it from source with Xcode 16 or later. This
+version was built with Xcode 27.
 
-Build from source
-Open mdview.xcodeproj in Xcode and select the mdview scheme.
-The compiled editor is included at mdview/Editor for immediate Xcode builds.
-To regenerate everything, install Xcode, Node/npm, and XcodeGen, then run:
-  ./Scripts/build.sh
-The script installs locked npm packages, bundles the offline editor,
-regenerates the Xcode project, and builds a signed universal Release app.
-Build output stays in .build/DerivedData inside the checkout. To use another
-location, set MDVIEW_DERIVED_DATA for both build.sh and install.sh.
-It uses the development team selected on this machine, 7229RDFA76.
-Adjust DEVELOPMENT_TEAM in project.yml to use a different account.
-To install a freshly built version, quit mdview and run:
+Build in Xcode
+The Xcode project and the compiled editor are checked in, so Xcode is the
+only tool you need.
+  1. Clone this repository and open mdview.xcodeproj in Xcode.
+  2. Select the mdview target, open Signing & Capabilities, and choose how
+     to sign. The project names its author's team, 7229RDFA76, so on any
+     other Mac the build stops with a signing error until you change it.
+       - With an Apple account in Xcode > Settings > Accounts (a free one
+         works), choose your own team from the Team menu.
+       - Without one, set Team to None and Signing Certificate to
+         Sign to Run Locally.
+  3. Choose Product > Run (Command-R).
+
+Build in Terminal
+This command builds a universal Release app without an Apple account:
+  xcodebuild -project mdview.xcodeproj -scheme mdview \
+    -configuration Release -destination 'generic/platform=macOS' \
+    -derivedDataPath .build/DerivedData \
+    DEVELOPMENT_TEAM= CODE_SIGN_IDENTITY=- build
+The app appears at .build/DerivedData/Build/Products/Release/mdview.app.
+To sign with your own team, pass DEVELOPMENT_TEAM=<your team ID> and leave
+out CODE_SIGN_IDENTITY=-.
+
+Install
+Quit mdview if it is running, then run:
   ./Scripts/install.sh
+The script copies the Release app built above into /Applications, makes
+mdview the default app for Markdown files, and opens it. To install a
+build from somewhere else, such as Xcode's build folder (Product > Show
+Build Folder in Finder), pass the path to its mdview.app. To keep your
+current Markdown app, drag mdview.app into Applications instead; mdview >
+Make Default Markdown App can switch it later.
+
+Regenerate the project and editor
+To rebuild everything from source, install Xcode, Node with npm, and
+XcodeGen, set DEVELOPMENT_TEAM in project.yml to your own team ID, and run:
+  ./Scripts/build.sh
+The script installs the locked npm packages, bundles the offline editor,
+regenerates the Xcode project, and builds a signed universal Release app
+in .build/DerivedData. To build elsewhere, set MDVIEW_DERIVED_DATA for
+both build.sh and install.sh.
 
 Tests
   (cd WebEditor && npm ci && npm test)
