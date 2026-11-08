@@ -3,7 +3,6 @@ import WebKit
 import UniformTypeIdentifiers
 
 private extension NSToolbarItem.Identifier {
-    static let outline = Self("mdview.outline")
     static let mode = Self("mdview.mode")
     static let format = Self("mdview.format")
     static let insert = Self("mdview.insert")
@@ -16,30 +15,86 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) { owner?.receive(message) }
 }
 
+/// Serves `mdview-file:` image requests from the document's folder. Files are read off
+/// the main thread; the task callbacks themselves must happen on it, and a task WebKit
+/// has stopped must not be touched again.
 final class LocalImageHandler: NSObject, WKURLSchemeHandler {
     weak var document: MarkdownDocument?
+    static let maximumBytes = 30_000_000
+    private var pending = Set<ObjectIdentifier>()
+    private let queue = DispatchQueue(label: "com.jonerik.mdview.images", qos: .userInitiated, attributes: .concurrent)
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url,
-              let folder = document?.fileURL?.deletingLastPathComponent() else {
+        guard let url = urlSchemeTask.request.url, let folder = document?.fileURL?.deletingLastPathComponent() else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist)); return
         }
+        let id = ObjectIdentifier(urlSchemeTask as AnyObject)
+        pending.insert(id)
+        queue.async { [weak self] in
+            let result = Self.load(url, relativeTo: folder)
+            DispatchQueue.main.async {
+                guard let self, self.pending.remove(id) != nil else { return }
+                switch result {
+                case .success(let payload):
+                    urlSchemeTask.didReceive(URLResponse(url: url, mimeType: payload.mimeType, expectedContentLength: payload.data.count, textEncodingName: nil))
+                    urlSchemeTask.didReceive(payload.data)
+                    urlSchemeTask.didFinish()
+                case .failure(let error):
+                    urlSchemeTask.didFailWithError(error)
+                }
+            }
+        }
+    }
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) { pending.remove(ObjectIdentifier(urlSchemeTask as AnyObject)) }
+
+    /// The local file an image URL names, or nil when it lies outside the document's folder.
+    static func resolve(_ url: URL, relativeTo folder: URL) -> URL? {
         let relative = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
         let file = (url.host == "absolute" ? URL(fileURLWithPath: url.path) : folder.appendingPathComponent(relative)).standardizedFileURL.resolvingSymlinksInPath()
         let base = folder.standardizedFileURL.resolvingSymlinksInPath()
-        guard file.path.hasPrefix(base.path + "/"),
-              let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image),
-              let values = try? file.resourceValues(forKeys: [.fileSizeKey]), (values.fileSize ?? 0) <= 30_000_000,
-              let data = try? Data(contentsOf: file) else {
-            urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile)); return
-        }
-        urlSchemeTask.didReceive(URLResponse(url: url, mimeType: type.preferredMIMEType ?? "application/octet-stream", expectedContentLength: data.count, textEncodingName: nil))
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+        return file.path.hasPrefix(base.path + "/") ? file : nil
     }
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    private static func load(_ url: URL, relativeTo folder: URL) -> Result<(data: Data, mimeType: String), Error> {
+        guard let file = resolve(url, relativeTo: folder),
+              let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maximumBytes,
+              let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return .failure(URLError(.noPermissionsToReadFile)) }
+        return .success((data, type.preferredMIMEType ?? "application/octet-stream"))
+    }
 }
 
-final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKNavigationDelegate, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation, NSFontChanging {
+/// The editor's web view. Files dragged from the Finder are handed to the document
+/// window instead of WebKit, which would otherwise navigate away from the editor.
+final class EditorWebView: WKWebView {
+    var fileDropHandler: (([URL]) -> Bool)?
+    private var webKitHandlesDrag = false
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        webKitHandlesDrag = fileURLs(sender).isEmpty
+        return webKitHandlesDrag ? super.draggingEntered(sender) : .copy
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { webKitHandlesDrag ? super.draggingUpdated(sender) : .copy }
+    override func draggingExited(_ sender: NSDraggingInfo?) { if webKitHandlesDrag { super.draggingExited(sender) } }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { webKitHandlesDrag ? super.prepareForDragOperation(sender) : true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        webKitHandlesDrag ? super.performDragOperation(sender) : (fileDropHandler?(fileURLs(sender)) ?? false)
+    }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) { if webKitHandlesDrag { super.concludeDragOperation(sender) } }
+}
+
+final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSToolbarItemValidation, WKNavigationDelegate, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation, NSFontChanging {
+    /// One row of the outline sidebar: a heading in the web editor (`id`) or in the source text (`range`).
+    private struct OutlineEntry: Equatable {
+        let title: String
+        let level: Int
+        var id: String? = nil
+        var range: NSRange? = nil
+    }
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+    private static let wordPattern = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+(?:['’][\\p{L}\\p{N}]+)*")
+
     weak var markdownDocument: MarkdownDocument?
     private let split = NSSplitViewController()
     private let sidebar = NSViewController()
@@ -49,17 +104,21 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
     private let modeLabel = NSTextField(labelWithString: "Preview")
     private let findBar = NSStackView()
     private let searchField = NSSearchField()
+    private let matchLabel = NSTextField(labelWithString: "")
     private let sourceScroll = NSScrollView()
     private let sourceText = NSTextView()
-    private var webView: WKWebView!
-    private var modeControl: NSSegmentedControl!
-    private var typographyButton: NSButton?
+    private var webView: EditorWebView!
+    private let editorURL = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Editor")
+    private var modeGroup: NSToolbarItemGroup?
+    private var formatGroup: NSToolbarItemGroup?
+    private var insertItem: NSMenuToolbarItem?
+    private var typographyItem: NSToolbarItem?
     private var typographyPopover: NSPopover?
-    private var formattingControl: NSSegmentedControl?
-    private var insertButton: NSPopUpButton?
-    private var headings: [[String: Any]] = []
+    private var webHeadings: [OutlineEntry] = []
+    private var outline: [OutlineEntry] = [] { didSet { if outline != oldValue { headingTable.reloadData() } } }
     private var ready = false
     private var isLoadingSource = false
+    private var sourceUsesCRLF = false
     private var webNeedsReload = false
     private var canUndoWeb = false
     private var canRedoWeb = false
@@ -67,7 +126,8 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
     private var modeTransition = 0
     private var prefsObserver: NSObjectProtocol?
     private var selection: [String: Any] = [:]
-    private var sourceFindRange = NSRange(location: 0, length: 0)
+    private var lastFindQuery = ""
+    private var sourceStatusWork: DispatchWorkItem?
 
     init(markdownDocument: MarkdownDocument) {
         self.markdownDocument = markdownDocument
@@ -77,6 +137,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
         window.tabbingMode = .preferred
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildWindow()
@@ -99,12 +160,13 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         let images = LocalImageHandler(); images.document = markdownDocument
         config.setURLSchemeHandler(images, forURLScheme: "mdview-file")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = EditorWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         webView.allowsMagnification = false
         webView.setAccessibilityLabel("Markdown document")
         webView.setAccessibilityIdentifier("markdownEditor")
+        webView.fileDropHandler = { [weak self] urls in self?.handleDroppedFiles(urls) ?? false }
         buildSidebar()
         buildContent()
         let sideItem = NSSplitViewItem(sidebarWithViewController: sidebar)
@@ -114,15 +176,15 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         split.addSplitViewItem(sideItem)
         split.addSplitViewItem(NSSplitViewItem(viewController: content))
         window?.contentViewController = split
-        let toolbar = NSToolbar(identifier: "mdview.DocumentToolbar")
+        let toolbar = NSToolbar(identifier: "mdview.DocumentToolbar.v2")
         toolbar.delegate = self
         toolbar.allowsUserCustomization = true
         toolbar.autosavesConfiguration = true
         toolbar.displayMode = .iconOnly
         window?.toolbar = toolbar
         applyAppearance()
-        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Editor") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if let editorURL {
+            webView.loadFileURL(editorURL, allowingReadAccessTo: editorURL.deletingLastPathComponent())
         } else {
             webView.loadHTMLString("<html><body><h1>Editor resources missing</h1><p>Rebuild mdview with the bundled Editor folder.</p></body></html>", baseURL: nil)
         }
@@ -172,7 +234,9 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         let previous = NSButton(image: NSImage(systemSymbolName: "chevron.up", accessibilityDescription: "Previous match")!, target: self, action: #selector(findPrevious(_:)))
         let next = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Next match")!, target: self, action: #selector(findNext(_:)))
         let done = NSButton(title: "Done", target: self, action: #selector(hideFind(_:)))
-        for button in [previous,next,done] { button.bezelStyle = .rounded; findBar.addArrangedSubview(button) }
+        matchLabel.font = .systemFont(ofSize: 11); matchLabel.textColor = .secondaryLabelColor
+        matchLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [matchLabel,previous,next,done] { (view as? NSButton)?.bezelStyle = .rounded; findBar.addArrangedSubview(view) }
         findBar.isHidden = true
         stack.addArrangedSubview(findBar)
         let stage = NSView()
@@ -216,58 +280,75 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         status.setContentHuggingPriority(.required, for: .vertical)
     }
 
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.outline,.mode,.format,.insert,.typography,.search,.flexibleSpace,.space] }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.outline,.mode,.flexibleSpace,.format,.insert,.typography,.search] }
+    // MARK: Toolbar
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar,.sidebarTrackingSeparator,.mode,.format,.insert,.typography,.search,.flexibleSpace,.space] }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar,.sidebarTrackingSeparator,.mode,.flexibleSpace,.format,.insert,.typography,.search] }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: identifier)
+        // The customization palette asks for copies too; only items entering the toolbar
+        // become the controls this window drives.
         switch identifier {
-        case .outline:
-            item.label = "Outline"; item.toolTip = "Show or hide the document outline (⇧⌘1)"
-            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Outline")
-            item.target = self; item.action = #selector(toggleOutline(_:))
         case .mode:
-            item.label = "View"
-            modeControl = NSSegmentedControl(labels: ["Preview","Edit","Source"], trackingMode: .selectOne, target: self, action: #selector(modeChanged(_:)))
-            modeControl.segmentStyle = .rounded; modeControl.selectedSegment = mode
-            modeControl.setToolTip("Read the rendered document", forSegment: 0)
-            modeControl.setToolTip("Edit directly on the page", forSegment: 1)
-            modeControl.setToolTip("Edit Markdown source", forSegment: 2)
-            modeControl.setAccessibilityLabel("Document view")
-            modeControl.setAccessibilityIdentifier("documentMode")
-            item.view = modeControl
+            let group = NSToolbarItemGroup(itemIdentifier: identifier, titles: ["Preview","Edit","Source"], selectionMode: .selectOne, labels: ["Preview","Edit","Source"], target: self, action: #selector(modeChanged(_:)))
+            group.label = "View"; group.paletteLabel = "View"
+            group.selectedIndex = mode
+            for (index, tip) in ["Read the rendered document (⌘1)","Edit directly on the page (⌘2)","Edit Markdown source (⌘3)"].enumerated() where index < group.subitems.count { group.subitems[index].toolTip = tip }
+            group.view?.setAccessibilityLabel("Document view")
+            group.view?.setAccessibilityIdentifier("documentMode")
+            if flag { modeGroup = group }
+            return group
         case .format:
-            item.label = "Format"; item.toolTip = "Format selected text"
-            let control = NSSegmentedControl(images: ["bold","italic","chevron.left.forwardslash.chevron.right"].map { NSImage(systemSymbolName: $0, accessibilityDescription: $0)! }, trackingMode: .momentary, target: self, action: #selector(formatSegment(_:)))
-            control.segmentStyle = .rounded
-            for (index,title) in ["Bold (⌘B)","Italic (⌘I)","Inline Code (⌘E)"].enumerated() { control.setWidth(32, forSegment: index); control.setToolTip(title, forSegment: index) }
-            control.isEnabled = mode == 1
-            formattingControl = control; item.view = control
+            let images = ["bold","italic","chevron.left.forwardslash.chevron.right"].map { NSImage(systemSymbolName: $0, accessibilityDescription: $0)! }
+            let group = NSToolbarItemGroup(itemIdentifier: identifier, images: images, selectionMode: .momentary, labels: ["Bold","Italic","Code"], target: self, action: #selector(formatSegment(_:)))
+            group.label = "Format"; group.paletteLabel = "Format"
+            for (index, tip) in ["Bold (⌘B)","Italic (⌘I)","Inline Code (⇧⌘E)"].enumerated() where index < group.subitems.count { group.subitems[index].toolTip = tip }
+            group.isEnabled = mode != 2
+            if flag { formatGroup = group }
+            return group
         case .insert:
-            item.label = "Insert"; item.toolTip = "Insert or change a block"
-            let button = NSPopUpButton(frame: .zero, pullsDown: true)
-            button.bezelStyle = .texturedRounded
-            button.addItem(withTitle: "Insert")
-            button.item(at: 0)?.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Insert")
-            for (label,command) in [("Heading 1","heading:1"),("Heading 2","heading:2"),("Heading 3","heading:3"),("Paragraph","paragraph"),("Bulleted List","bulletList"),("Numbered List","orderedList"),("Checklist","taskList"),("Block Quote","blockquote"),("Code Block","codeBlock"),("Divider","horizontalRule"),("Table","table")] {
-                let entry = NSMenuItem(title: label, action: #selector(insertMenuCommand(_:)), keyEquivalent: "")
-                entry.representedObject = command; entry.target = self; button.menu?.addItem(entry)
-            }
-            button.menu?.addItem(.separator())
-            let link = NSMenuItem(title: "Link…", action: #selector(insertLink(_:)), keyEquivalent: ""); link.target = self; button.menu?.addItem(link)
-            let image = NSMenuItem(title: "Image…", action: #selector(insertImage(_:)), keyEquivalent: ""); image.target = self; button.menu?.addItem(image)
-            button.isEnabled = mode == 1; insertButton = button; item.view = button
+            let item = NSMenuToolbarItem(itemIdentifier: identifier)
+            item.label = "Insert"; item.paletteLabel = "Insert"; item.toolTip = "Insert or change a block"
+            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Insert")
+            item.showsIndicator = true
+            item.autovalidates = false
+            item.menu = insertMenu()
+            item.isEnabled = mode != 2
+            if flag { insertItem = item }
+            return item
         case .typography:
-            item.label = "Typography"; item.toolTip = "Adjust typeface, size, and page layout (⌘,)"
-            let button = NSButton(image: NSImage(systemSymbolName: "textformat.size", accessibilityDescription: "Typography")!, target: self, action: #selector(showTypography(_:)))
-            button.bezelStyle = .texturedRounded; button.setAccessibilityIdentifier("typographyButton"); typographyButton = button; item.view = button
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Typography"; item.paletteLabel = "Typography"; item.toolTip = "Adjust typeface, size, and page layout (⌘,)"
+            item.image = NSImage(systemSymbolName: "textformat.size", accessibilityDescription: "Typography")
+            item.target = self; item.action = #selector(showTypography(_:))
+            if flag { typographyItem = item }
+            return item
         case .search:
-            item.label = "Find"; item.toolTip = "Find in document (⌘F)"
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Find"; item.paletteLabel = "Find"; item.toolTip = "Find in document (⌘F)"
             item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Find")
             item.target = self; item.action = #selector(showFind(_:))
-        default: return nil
+            return item
+        default:
+            return nil
         }
-        return item
     }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        item.itemIdentifier == .format ? mode != 2 : true
+    }
+    private func insertMenu() -> NSMenu {
+        let menu = NSMenu(title: "Insert")
+        for (label,command) in [("Heading 1","heading:1"),("Heading 2","heading:2"),("Heading 3","heading:3"),("Paragraph","paragraph"),("Bulleted List","bulletList"),("Numbered List","orderedList"),("Checklist","taskList"),("Block Quote","blockquote"),("Code Block","codeBlock"),("Divider","horizontalRule"),("Table","table")] {
+            let entry = NSMenuItem(title: label, action: #selector(insertMenuCommand(_:)), keyEquivalent: "")
+            entry.representedObject = command; entry.target = self; menu.addItem(entry)
+        }
+        menu.addItem(.separator())
+        let link = NSMenuItem(title: "Link…", action: #selector(insertLink(_:)), keyEquivalent: ""); link.target = self; menu.addItem(link)
+        let image = NSMenuItem(title: "Image…", action: #selector(insertImage(_:)), keyEquivalent: ""); image.target = self; menu.addItem(image)
+        return menu
+    }
+
+    // MARK: Editor bridge
+
     private func js(_ method: String, _ arguments: [Any] = [], completion: ((Any?, Error?) -> Void)? = nil) {
         guard ready || method == "load" else { completion?(nil,nil); return }
         guard let data = try? JSONSerialization.data(withJSONObject: arguments, options: [.fragmentsAllowed]), let json = String(data: data, encoding: .utf8) else { completion?(nil,nil); return }
@@ -285,28 +366,42 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         case "change":
             if mode != 2, let markdown = body["markdown"] as? String { markdownDocument?.acceptChange(markdown) }
         case "outline":
-            headings = body["headings"] as? [[String: Any]] ?? []
-            headingTable.reloadData()
+            webHeadings = (body["headings"] as? [[String: Any]] ?? []).map { OutlineEntry(title: $0["title"] as? String ?? "Untitled section", level: $0["level"] as? Int ?? 1, id: $0["id"] as? String) }
+            if mode != 2 { outline = webHeadings }
         case "selection": selection = body
         case "status":
             canUndoWeb = body["canUndo"] as? Bool ?? false; canRedoWeb = body["canRedo"] as? Bool ?? false
-            let words = body["words"] as? Int ?? 0
-            statusLabel.stringValue = "\(words.formatted()) \(words == 1 ? "word" : "words")  ·  \(max(1,Int(ceil(Double(words)/220)))) min read"
+            if mode != 2 {
+                statusLabel.stringValue = Self.readingStatus(words: body["words"] as? Int ?? 0)
+                showMatches(total: body["matches"] as? Int ?? 0, current: body["matchIndex"] as? Int ?? 0)
+            }
         case "openLink": if let raw = body["url"] as? String { openLink(raw) }
+        case "error": statusLabel.stringValue = "Couldn’t render this document; showing its text"
         default: break
         }
     }
+    static func readingStatus(words: Int) -> String {
+        "\(words.formatted()) \(words == 1 ? "word" : "words")  ·  \(max(1,Int(ceil(Double(words)/220)))) min read"
+    }
+    static func wordCount(_ text: String) -> Int {
+        wordPattern.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
     func reloadDocument() {
         guard let doc = markdownDocument else { return }
-        isLoadingSource = true
-        sourceText.string = doc.markdown
-        sourceText.undoManager?.removeAllActions()
-        isLoadingSource = false
+        loadSourceText(doc.markdown)
         if ready {
             js("load", [["markdown": doc.markdown,"baseURL":"mdview-file:///"]])
             js("setMode", [mode == 1 ? "edit" : "read"])
             webNeedsReload = false
         }
+    }
+    private func loadSourceText(_ text: String) {
+        isLoadingSource = true
+        sourceText.string = text
+        sourceText.undoManager?.removeAllActions()
+        isLoadingSource = false
+        sourceUsesCRLF = text.contains("\r\n")
+        if mode == 2 { updateSourceStatus() }
     }
     func documentLocationChanged() { if ready { js("setBaseURL", ["mdview-file:///"]) } }
     func flushEditor(completion: @escaping () -> Void) {
@@ -327,18 +422,18 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
             completion(nil)
         }
     }
+
+    // MARK: Modes
+
     private func setMode(_ value: Int) {
         modeTransition += 1
         let transition = modeTransition
-        guard value != mode else { modeControl?.selectedSegment = mode; return }
+        guard value != mode else { modeGroup?.selectedIndex = mode; return }
         if value == 2 {
             flushEditorResult { [weak self] error in
                 guard let self, transition == self.modeTransition else { return }
-                if let error { self.modeControl?.selectedSegment = self.mode; NSApp.presentError(error); return }
-                self.isLoadingSource = true
-                self.sourceText.string = self.markdownDocument?.markdown ?? ""
-                self.sourceText.undoManager?.removeAllActions()
-                self.isLoadingSource = false
+                if let error { self.modeGroup?.selectedIndex = self.mode; NSApp.presentError(error); return }
+                self.loadSourceText(self.markdownDocument?.markdown ?? "")
                 self.finishMode(value)
             }
         } else {
@@ -350,18 +445,30 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         }
     }
     private func finishMode(_ value: Int) {
-        mode = value; modeControl?.selectedSegment = value
+        mode = value; modeGroup?.selectedIndex = value
         sourceScroll.isHidden = value != 2; webView.isHidden = value == 2
-        formattingControl?.isEnabled = value == 1; insertButton?.isEnabled = value == 1
+        formatGroup?.isEnabled = value != 2; insertItem?.isEnabled = value != 2
         modeLabel.stringValue = ["Preview", "Visual editing", "Markdown source"][value]
         js("setMode", [value == 1 ? "edit" : "read"])
-        if value == 2 { window?.makeFirstResponder(sourceText) }
-        else { window?.makeFirstResponder(webView); if value == 1 { js("focus") } }
+        if value == 2 {
+            updateSourceStatus()
+            window?.makeFirstResponder(sourceText)
+        } else {
+            outline = webHeadings
+            window?.makeFirstResponder(webView); if value == 1 { js("focus") }
+        }
+        if !findBar.isHidden, !searchField.stringValue.isEmpty { lastFindQuery = ""; searchChanged(nil) }
     }
-    @objc private func modeChanged(_ sender: NSSegmentedControl) { setMode(sender.selectedSegment) }
+    @objc private func modeChanged(_ sender: Any?) {
+        guard let group = sender as? NSToolbarItemGroup else { return }
+        setMode(group.selectedIndex)
+    }
     @objc func selectMode(_ sender: NSMenuItem) { setMode(sender.tag) }
-    @objc func toggleOutline(_ sender: Any?) { split.splitViewItems[0].animator().isCollapsed.toggle() }
-    @objc private func formatSegment(_ sender: NSSegmentedControl) { command(["bold","italic","code"][sender.selectedSegment]) }
+    @objc func toggleOutline(_ sender: Any?) { split.toggleSidebar(sender) }
+    @objc private func formatSegment(_ sender: Any?) {
+        guard let group = sender as? NSToolbarItemGroup, (0..<3).contains(group.selectedIndex) else { return }
+        command(["bold","italic","code"][group.selectedIndex])
+    }
     @objc func formatCommand(_ sender: NSMenuItem) {
         guard let info = sender.representedObject as? [String: Any], let name = info["name"] as? String else { return }
         command(name, info["payload"] as? [String: Any] ?? [:])
@@ -380,34 +487,70 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         if mode == 2 { sourceText.undoManager?.redo() }
         else if canRedoWeb { js("command", ["redo"]) }
     }
+
+    // MARK: Source editing
+
     func textDidChange(_ notification: Notification) {
         guard !isLoadingSource else { return }
-        markdownDocument?.acceptChange(sourceText.string)
+        var value = sourceText.string
+        // A file that arrived with Windows line endings keeps them, whichever view edited it.
+        if sourceUsesCRLF { value = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n") }
+        markdownDocument?.acceptChange(value)
         webNeedsReload = true
-        let words = sourceText.string.split(whereSeparator: \.isWhitespace).count
-        statusLabel.stringValue = "\(words.formatted()) words  ·  UTF-8"
+        sourceStatusWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.updateSourceStatus() }
+        sourceStatusWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
-    func numberOfRows(in tableView: NSTableView) -> Int { headings.count }
+    private func updateSourceStatus() {
+        sourceStatusWork?.cancel(); sourceStatusWork = nil
+        let text = sourceText.string
+        statusLabel.stringValue = Self.readingStatus(words: Self.wordCount(text))
+        outline = SourceOutline.headings(in: text).map { OutlineEntry(title: $0.title, level: $0.level, range: $0.range) }
+    }
+
+    // MARK: Outline
+
+    func numberOfRows(in tableView: NSTableView) -> Int { outline.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let label = NSTextField(labelWithString: headings[row]["title"] as? String ?? "Untitled")
-        label.font = .systemFont(ofSize: 12, weight: (headings[row]["level"] as? Int ?? 1) == 1 ? .semibold : .regular)
-        label.lineBreakMode = .byTruncatingTail
-        let cell = NSTableCellView(); cell.textField = label; cell.addSubview(label)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        let depth = max(0,(headings[row]["level"] as? Int ?? 1)-1)
-        NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: CGFloat(depth*10+6)),label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
+        let entry = outline[row]
+        let cell = (tableView.makeView(withIdentifier: OutlineCellView.identifier, owner: nil) as? OutlineCellView) ?? OutlineCellView()
+        cell.configure(title: entry.title, level: entry.level)
         return cell
     }
-    @objc private func selectHeading(_ sender: Any?) {
-        guard headingTable.selectedRow >= 0, let id = headings[headingTable.selectedRow]["id"] else { return }
-        if mode == 2 { setMode(0) }
-        js("scrollToHeading", [id])
+    // Arrow keys and assistive technologies change the selection without a click.
+    func tableViewSelectionDidChange(_ notification: Notification) { navigateToSelectedHeading() }
+    @objc private func selectHeading(_ sender: Any?) { navigateToSelectedHeading() }
+    private func navigateToSelectedHeading() {
+        let row = headingTable.selectedRow
+        guard row >= 0, row < outline.count else { return }
+        let entry = outline[row]
+        if mode == 2, let range = entry.range {
+            let length = (sourceText.string as NSString).length
+            sourceText.setSelectedRange(NSRange(location: min(range.location, length), length: 0))
+            // Scrolling from the end first brings the heading to the top of the view.
+            sourceText.scrollRangeToVisible(NSRange(location: length, length: 0))
+            sourceText.scrollRangeToVisible(range)
+            window?.makeFirstResponder(sourceText)
+        } else if let id = entry.id {
+            js("scrollToHeading", [id])
+        }
     }
+
+    // MARK: Find
+
     @objc func showFind(_ sender: Any?) { findBar.isHidden = false; window?.makeFirstResponder(searchField) }
-    @objc private func hideFind(_ sender: Any?) { findBar.isHidden = true; js("find", [""]); window?.makeFirstResponder(mode == 2 ? sourceText : webView) }
+    @objc private func hideFind(_ sender: Any?) {
+        findBar.isHidden = true; lastFindQuery = ""; matchLabel.stringValue = ""; js("find", [""])
+        window?.makeFirstResponder(mode == 2 ? sourceText : webView)
+    }
     @objc private func searchChanged(_ sender: Any?) {
+        let query = searchField.stringValue
+        // Return in the field repeats the action with the same text: step to the next match.
+        if !query.isEmpty, query == lastFindQuery { findNext(sender); return }
+        lastFindQuery = query
         if mode == 2 { findInSource(backwards: false, initial: true) }
-        else { js("find", [searchField.stringValue]) }
+        else { js("find", [query]) }
     }
     @objc func findNext(_ sender: Any?) {
         if findBar.isHidden { showFind(sender) }
@@ -419,8 +562,37 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         if mode == 2 { findInSource(backwards: true) }
         else { js("command", ["findPrevious"]) }
     }
+    @objc func useSelectionForFind(_ sender: Any?) {
+        if mode == 2 {
+            let range = sourceText.selectedRange()
+            guard range.length > 0 else { NSSound.beep(); return }
+            startFind(with: (sourceText.string as NSString).substring(with: range))
+        } else {
+            js("selectedText") { [weak self] result, _ in
+                guard let text = result as? String, !text.isEmpty else { NSSound.beep(); return }
+                self?.startFind(with: text)
+            }
+        }
+    }
+    private func startFind(with text: String) {
+        showFind(nil)
+        searchField.stringValue = text
+        lastFindQuery = ""
+        searchChanged(nil)
+    }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === searchField, commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        if searchField.stringValue.isEmpty { hideFind(nil) }
+        else { searchField.stringValue = ""; lastFindQuery = ""; searchChanged(nil) }
+        return true
+    }
+    /// "2 of 5" while a query is active, in the TextEdit find-bar style.
+    private func showMatches(total: Int, current: Int) {
+        guard !findBar.isHidden, !searchField.stringValue.isEmpty else { matchLabel.stringValue = ""; return }
+        matchLabel.stringValue = total == 0 ? "Not found" : current > 0 ? "\(current) of \(total)" : "\(total) \(total == 1 ? "match" : "matches")"
+    }
     private func findInSource(backwards: Bool, initial: Bool = false) {
-        let needle = searchField.stringValue; guard !needle.isEmpty else { return }
+        let needle = searchField.stringValue; guard !needle.isEmpty else { matchLabel.stringValue = ""; return }
         let text = sourceText.string as NSString
         let selection = initial ? NSRange(location: 0,length: 0) : sourceText.selectedRange()
         let start = min(text.length,NSMaxRange(selection))
@@ -428,41 +600,75 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
         let options: NSString.CompareOptions = backwards ? [.caseInsensitive,.backwards] : [.caseInsensitive]
         var found = text.range(of: needle, options: options, range: range)
         if found.location == NSNotFound { found = text.range(of: needle, options: options) }
+        var total = 0, current = 0, cursor = 0
+        while cursor < text.length {
+            let hit = text.range(of: needle, options: .caseInsensitive, range: NSRange(location: cursor, length: text.length - cursor))
+            if hit.location == NSNotFound { break }
+            total += 1
+            if hit.location == found.location { current = total }
+            cursor = NSMaxRange(hit)
+        }
+        showMatches(total: total, current: current)
         if found.location != NSNotFound { sourceText.setSelectedRange(found); sourceText.scrollRangeToVisible(found) }
         else { NSSound.beep() }
     }
+
+    // MARK: Inserting
+
     @objc func insertLink(_ sender: Any?) {
-        if mode != 1 { setMode(1) }
-        let alert = NSAlert(); alert.messageText = "Insert Link"; alert.informativeText = "Add a destination for the selected text."
-        alert.addButton(withTitle: "Insert"); alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0,y: 0,width: 340,height: 26)); field.placeholderString = "https://example.com"; alert.accessoryView = field
-        alert.window.initialFirstResponder = field
         guard let window else { return }
-        alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn, !field.stringValue.isEmpty { self?.command("link", ["href":field.stringValue]) }
+        if mode != 1 { setMode(1) }
+        FormSheet.present(on: window, title: "Insert Link", message: "The selected text becomes the link. With nothing selected, the address is inserted.", confirm: "Insert", fields: [.init(label: "Address", placeholder: "https://example.com")]) { [weak self] values in
+            guard let href = values?.first?.trimmingCharacters(in: .whitespaces), !href.isEmpty else { return }
+            self?.command("link", ["href": href])
         }
     }
     @objc func insertImage(_ sender: Any?) {
-        if mode != 1 { setMode(1) }
-        let alert = NSAlert(); alert.messageText = "Insert Image"; alert.informativeText = "Use a web address or a path relative to this Markdown file."
-        alert.addButton(withTitle: "Insert"); alert.addButton(withTitle: "Cancel")
-        let fields = NSStackView(); fields.orientation = .vertical; fields.spacing = 10
-        let src = NSTextField(frame: NSRect(x: 0,y: 0,width: 340,height: 26)); src.placeholderString = "images/photo.jpg or https://…"
-        let alt = NSTextField(frame: NSRect(x: 0,y: 0,width: 340,height: 26)); alt.placeholderString = "Image description (accessibility)"
-        fields.addArrangedSubview(src); fields.addArrangedSubview(alt); fields.frame = NSRect(x: 0,y: 0,width: 340,height: 64)
-        src.widthAnchor.constraint(equalToConstant: 340).isActive = true
-        alt.widthAnchor.constraint(equalToConstant: 340).isActive = true
-        alert.accessoryView = fields; alert.window.initialFirstResponder = src
         guard let window else { return }
-        alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn, !src.stringValue.isEmpty { self?.command("image", ["src":src.stringValue,"alt":alt.stringValue]) }
+        if mode != 1 { setMode(1) }
+        FormSheet.present(on: window, title: "Insert Image", message: "Use a web address or a path relative to this Markdown file.", confirm: "Insert", fields: [.init(label: "Image", placeholder: "images/photo.jpg or https://…"), .init(label: "Description", placeholder: "Describes the image for accessibility")]) { [weak self] values in
+            guard let values, let src = values.first?.trimmingCharacters(in: .whitespaces), !src.isEmpty else { return }
+            self?.command("image", ["src": src, "alt": values.count > 1 ? values[1] : ""])
         }
     }
+    /// Files dropped on the editor: Markdown opens in its own window; anything inside the
+    /// document's folder is referenced relatively, as an image or a link.
+    private func handleDroppedFiles(_ urls: [URL]) -> Bool {
+        var handled = false
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            if Self.markdownExtensions.contains(ext) {
+                NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _,_,error in if let error { NSApp.presentError(error) } }
+                handled = true
+            } else if let relative = relativePath(to: url) {
+                if UTType(filenameExtension: ext)?.conforms(to: .image) == true { command("image", ["src": relative, "alt": url.deletingPathExtension().lastPathComponent]) }
+                else { command("link", ["href": relative, "text": url.lastPathComponent]) }
+                handled = true
+            } else {
+                statusLabel.stringValue = markdownDocument?.fileURL == nil ? "Save the document before adding local files" : "Only files inside the document’s folder can be added"
+                NSSound.beep()
+            }
+        }
+        return handled
+    }
+    /// A Markdown-safe path from the document's folder to `file`, or nil when `file` is outside it.
+    private func relativePath(to file: URL) -> String? {
+        guard let folder = markdownDocument?.fileURL?.deletingLastPathComponent() else { return nil }
+        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        let path = file.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path.hasPrefix(base + "/") else { return nil }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "()")
+        return path.dropFirst(base.count + 1).split(separator: "/").map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? String($0) }.joined(separator: "/")
+    }
+
+    // MARK: Appearance and printing
+
     @objc func showTypography(_ sender: Any?) {
         if let popover = typographyPopover, popover.isShown { popover.performClose(sender); return }
         let popover = NSPopover(); popover.behavior = .transient; popover.contentViewController = TypographyController()
         typographyPopover = popover
-        if let button = typographyButton { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        if let item = typographyItem, let toolbar = window?.toolbar, toolbar.isVisible, toolbar.items.contains(item) { popover.show(relativeTo: item) }
         else if let view = window?.contentView { popover.show(relativeTo: NSRect(x: view.bounds.midX,y: view.bounds.maxY-12,width: 1,height: 1),of: view,preferredEdge: .minY) }
     }
     // Font-panel validation follows the document responder chain, independently
@@ -491,24 +697,33 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
             operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
         }
     }
+
+    // MARK: Links and navigation
+
     private func openLink(_ raw: String) {
         guard let url = URL(string: raw) else { return }
-        if ["http","https","mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
+        if ["http","https","mailto","tel"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
         else if let base = markdownDocument?.fileURL?.deletingLastPathComponent(), url.scheme == nil || url.scheme == "mdview-file" || url.isFileURL {
             let file: URL
             if url.isFileURL || url.host == "absolute" { file = URL(fileURLWithPath: url.path).standardizedFileURL }
             else if url.scheme == "mdview-file" { file = base.appendingPathComponent(String(url.path.dropFirst())).standardizedFileURL }
             else { file = URL(string: raw, relativeTo: base.appendingPathComponent("", isDirectory: true))?.absoluteURL.standardizedFileURL ?? base }
-            if ["md","markdown","mdown"].contains(file.pathExtension.lowercased()) {
+            if Self.markdownExtensions.contains(file.pathExtension.lowercased()) {
                 NSDocumentController.shared.openDocument(withContentsOf: file, display: true) { _,_,error in if let error { NSApp.presentError(error) } }
             }
         }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url { openLink(url.absoluteString); decisionHandler(.cancel) }
-        else if navigationAction.navigationType == .other && navigationAction.request.url?.isFileURL == true { decisionHandler(.allow) }
-        else { decisionHandler(.cancel) }
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if navigationAction.navigationType == .linkActivated { openLink(url.absoluteString); decisionHandler(.cancel); return }
+        // Only the bundled editor page may load here. Anything else, such as a file WebKit
+        // would navigate to on its own, is refused so the editor stays in place.
+        let isEditor = url.absoluteString == "about:blank" || (url.isFileURL && url.standardizedFileURL.path == editorURL?.standardizedFileURL.path)
+        decisionHandler(navigationAction.navigationType == .other && isEditor ? .allow : .cancel)
     }
+
+    // MARK: Validation
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(undoAction(_:)): return mode == 2 ? sourceText.undoManager?.canUndo == true : canUndoWeb
@@ -520,5 +735,28 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, WKN
             return mode != 2
         default: return true
         }
+    }
+}
+
+/// An outline row: heading text indented by level, reused by the table view.
+final class OutlineCellView: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("outlineCell")
+    private let label = NSTextField(labelWithString: "")
+    private var leading: NSLayoutConstraint!
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.identifier
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        textField = label
+        leading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6)
+        NSLayoutConstraint.activate([leading, label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6), label.centerYAnchor.constraint(equalTo: centerYAnchor)])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func configure(title: String, level: Int) {
+        label.stringValue = title
+        label.font = .systemFont(ofSize: 12, weight: level == 1 ? .semibold : .regular)
+        leading.constant = CGFloat(max(0, level - 1)) * 10 + 6
     }
 }

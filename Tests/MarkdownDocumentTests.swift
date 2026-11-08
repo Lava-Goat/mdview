@@ -87,3 +87,76 @@ final class MarkdownDocumentTests: XCTestCase {
     }
 
 }
+
+@MainActor
+final class EncodingPreservationTests: XCTestCase {
+    private let markdownType = "net.daringfireball.markdown"
+
+    func testEditedUTF8BOMDocumentKeepsItsBOM() throws {
+        let document = MarkdownDocument()
+        var bytes = Data([0xEF, 0xBB, 0xBF])
+        bytes.append(Data("# Original\n".utf8))
+        try document.read(from: bytes, ofType: markdownType)
+        document.acceptChange("# Revised\n")
+        let saved = try document.data(ofType: markdownType)
+        XCTAssertEqual(saved.prefix(3), Data([0xEF, 0xBB, 0xBF]))
+        XCTAssertEqual(String(decoding: saved.dropFirst(3), as: UTF8.self), "# Revised\n")
+    }
+
+    func testEditedUTF16DocumentsKeepTheirEncoding() throws {
+        for (bom, encoding) in [(Data([0xFF, 0xFE]), String.Encoding.utf16LittleEndian), (Data([0xFE, 0xFF]), .utf16BigEndian)] {
+            let document = MarkdownDocument()
+            var bytes = bom
+            bytes.append(try XCTUnwrap("# Original\r\n".data(using: encoding)))
+            try document.read(from: bytes, ofType: markdownType)
+            document.acceptChange("# Revised 日本語\r\n")
+            let saved = try document.data(ofType: markdownType)
+            XCTAssertEqual(saved.prefix(2), bom)
+            XCTAssertEqual(String(data: saved.dropFirst(2), encoding: encoding), "# Revised 日本語\r\n")
+        }
+    }
+
+    func testPlainUTF8StaysPlainUTF8() throws {
+        let document = MarkdownDocument()
+        try document.read(from: Data("# Original\n".utf8), ofType: markdownType)
+        document.acceptChange("# Revised\n")
+        XCTAssertEqual(try document.data(ofType: markdownType), Data("# Revised\n".utf8))
+    }
+
+    func testDirectlyCreatedDocumentHasMarkdownType() {
+        XCTAssertEqual(MarkdownDocument().fileType, markdownType, "The welcome guide must be saveable as Markdown.")
+    }
+}
+
+final class SourceOutlineTests: XCTestCase {
+    func testATXHeadingsWithClosingHashesAndLevels() {
+        let source = "# Title #\n\ntext\n\n## Second ##   \n####### not a heading\n#NoSpace\n###### Six\n"
+        let headings = SourceOutline.headings(in: source)
+        XCTAssertEqual(headings.map(\.title), ["Title", "Second", "Six"])
+        XCTAssertEqual(headings.map(\.level), [1, 2, 6])
+        XCTAssertEqual((source as NSString).substring(with: headings[1].range), "## Second ##   ")
+    }
+
+    func testHeadingsInsideFencesAndFrontMatterAreIgnored() {
+        let source = "---\ntitle: Front\n---\n# Real\n```sh\n# comment\n```\n~~~\n## hidden\n~~~\n## After\n"
+        XCTAssertEqual(SourceOutline.headings(in: source).map(\.title), ["Real", "After"])
+    }
+
+    func testSetextHeadingsAndThematicBreaks() {
+        let source = "Intro\n=====\n\n---\n\nSub\n---\n- item\n---\n"
+        let headings = SourceOutline.headings(in: source)
+        XCTAssertEqual(headings.map { "\($0.level):\($0.title)" }, ["1:Intro", "2:Sub"])
+        XCTAssertEqual((source as NSString).substring(with: headings[0].range), "Intro\n=====")
+    }
+
+    func testIndentedCodeIsNotAHeading() {
+        XCTAssertTrue(SourceOutline.headings(in: "    # code\n").isEmpty)
+        XCTAssertEqual(SourceOutline.headings(in: "   # ok\n").map(\.title), ["ok"])
+    }
+
+    func testWordCountMatchesEditorRules() {
+        XCTAssertEqual(MarkdownWindowController.wordCount("Don’t count punctuation — only words, 3 of them? Café."), 9)
+        XCTAssertEqual(MarkdownWindowController.readingStatus(words: 1), "1 word  ·  1 min read")
+        XCTAssertEqual(MarkdownWindowController.readingStatus(words: 660), "660 words  ·  3 min read")
+    }
+}

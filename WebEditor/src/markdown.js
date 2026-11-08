@@ -77,6 +77,12 @@ export const serializer = new MarkdownSerializer({
   }
 },{...defaultMarkdownSerializer.marks,strike:{open:'~~',close:'~~',mixable:true,expelEnclosingWhitespace:true}});
 
+// GitHub-style heading anchors: lowercase, punctuation removed, each space a hyphen.
+// Documents written for GitHub keep their `#section` links working in mdview.
+export function headingSlug(text) {
+  const slug=String(text).toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu,'').trim().replace(/\s/g,'-');
+  return slug||'section';
+}
 export function parseMarkdown(source) {
   const normalized=source.replace(/\r\n?/g,'\n');
   const doc=parser.parse(normalized);

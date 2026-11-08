@@ -1,24 +1,33 @@
-mdview 1.1
+mdview 1.2
 
 A native macOS document app for reading and editing Markdown.
 
 Use Preview for reading, Edit to write directly on the rendered page, or
-Source for the Markdown text. Typography in the toolbar (Command-comma)
-controls typeface, size, line spacing, page width, and light/dark appearance.
-Choose Installed Font… in the typeface menu opens the native macOS Fonts
-panel, with all available font families and styles. You can also choose
-View > Choose Display Font… (Command-T). Your chosen face persists across
-documents and launches; the curated presets and Reset remain available.
+Source for the Markdown text (Command-1, 2, 3). Typography in the toolbar
+(also mdview > Settings…, Command-comma) controls typeface, size, line
+spacing, page width, and light/dark appearance. Choose Installed Font… in
+the typeface menu opens the native macOS Fonts panel, with all available
+font families and styles. You can also choose View > Choose Display Font…
+(Command-T). Your chosen face persists across documents and launches; the
+curated presets and Reset remain available.
 The Format menu and toolbar support headings, bold, italic, strikethrough,
-inline/fenced code, quotes, lists, checklists, links, images, and tables.
-Use the outline to navigate headings. Find is Command-F; Print is Command-P.
+inline code (Shift-Command-E), fenced code, quotes, lists, checklists,
+links, images, and tables. Drop a Markdown file on a window to open it;
+drop an image or other file from the document's folder to insert a
+reference to it. Links open in Preview with a click, and while editing
+with Command-click.
+The outline sidebar (Control-Command-S) lists headings in every view and
+scrolls to them, including in Source. Find is Command-F: Return steps to
+the next match, Escape clears and then closes the bar, and Command-E
+uses the selection. Print is Command-P; Page Setup is Shift-Command-P.
 
 Documents use standard macOS Open, Save, Save As, Duplicate, Rename,
 Move, recent documents, autosave, versioning, and multiple windows/tabs.
 Unchanged documents preserve their original bytes, including BOMs and
-line endings. Edited documents are saved as UTF-8 Markdown. Visual edits
-may normalize the Markdown spelling of the block being edited. Unmodified
-blocks retain their source. Raw HTML, front matter, and unsupported
+line endings. Edited documents keep the encoding they were opened with
+(UTF-8, UTF-8 with BOM, or UTF-16 with its byte order mark) and their
+line endings. Visual edits may normalize the Markdown spelling of the
+block being edited. Unmodified blocks retain their source. Raw HTML, front matter, and unsupported
 extensions are preserved as inert content and can be edited in Source.
 Images resolve relative to the document; local images must live inside
 its folder (or a descendant). Inline scripts in Markdown do not execute.

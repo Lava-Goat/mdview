@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EditorState} from 'prosemirror-state';
-import {parseMarkdown,serializeMarkdown,schema,serializer} from '../src/markdown.js';
+import {parseMarkdown,serializeMarkdown,schema,serializer,headingSlug} from '../src/markdown.js';
 const cases=[
 '# Hello\n\nA **bold** and *italic* sentence.\n',
 '---\ntitle: Hello\ntags: [one, two]\n---\n\n# Start\n',
@@ -24,3 +24,10 @@ test('HTML is stored in inert nodes',()=>{const parsed=parseMarkdown('<script>al
 test('empty source yields editable paragraph',()=>{const parsed=parseMarkdown('');assert.equal(parsed.doc.firstChild.type.name,'paragraph');assert.equal(serializeMarkdown(parsed.doc,parsed),'');});
 
 test('definition-only source survives adding prose',()=>{const parsed=parseMarkdown('[reference]: https://example.com\n');let state=EditorState.create({doc:parsed.doc});state=state.apply(state.tr.insertText('New prose',state.doc.content.size-1));const out=serializeMarkdown(state.doc,parsed);assert.match(out,/\[reference\]: https:\/\/example.com/);assert.match(out,/New prose/);});
+test('heading anchors follow GitHub slug rules',()=>{
+  assert.equal(headingSlug('Hello, World!'),'hello-world');
+  assert.equal(headingSlug('  Spaces  everywhere '),'spaces--everywhere');
+  assert.equal(headingSlug('snake_case & Hyphen-ated'),'snake_case--hyphen-ated');
+  assert.equal(headingSlug('Café 日本語 👩🏽‍💻'),'café-日本語');
+  assert.equal(headingSlug('!!!'),'section');
+});

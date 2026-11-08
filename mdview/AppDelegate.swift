@@ -1,6 +1,5 @@
 import AppKit
 import UniformTypeIdentifiers
-import CoreServices
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -54,13 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         entry.representedObject = ["name": name, "payload": payload]
         menu.addItem(entry)
     }
+    // The menu bar follows the standard macOS layout: the system fills in Open Recent,
+    // the Revert To versions, window tabs, and the Edit menu's Emoji and Dictation items.
     private func buildMenus() {
         let root = NSMenu()
         NSApp.mainMenu = root
         let app = submenu("mdview", in: root)
         app.addItem(item("About mdview", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         app.addItem(.separator())
-        app.addItem(item("Typography…", #selector(MarkdownWindowController.showTypography(_:)), ","))
+        app.addItem(item("Settings…", #selector(MarkdownWindowController.showTypography(_:)), ","))
         app.addItem(item("Make Default Markdown App", #selector(makeDefault(_:)), target: self))
         app.addItem(.separator())
         let services = submenu("Services", in: app)
@@ -82,9 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         file.addItem(item("Duplicate", #selector(NSDocument.duplicate(_:))))
         file.addItem(item("Rename…", #selector(NSDocument.rename(_:))))
         file.addItem(item("Move To…", #selector(NSDocument.move(_:))))
+        let revert = submenu("Revert To", in: file)
+        revert.addItem(item("Last Saved", #selector(NSDocument.revertToSaved(_:))))
+        revert.addItem(item("Browse All Versions…", #selector(NSDocument.browseVersions(_:))))
         file.addItem(.separator())
-        file.addItem(item("Revert to Saved…", #selector(NSDocument.revertToSaved(_:))))
-        file.addItem(.separator())
+        file.addItem(item("Page Setup…", #selector(NSDocument.runPageLayout(_:)), "p", modifiers: [.command,.shift]))
         file.addItem(item("Print…", #selector(MarkdownWindowController.printDocument(_:)), "p"))
 
         let edit = submenu("Edit", in: root)
@@ -95,17 +98,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
         edit.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
         edit.addItem(item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", modifiers: [.command,.option,.shift]))
+        edit.addItem(item("Delete", #selector(NSText.delete(_:))))
         edit.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
         edit.addItem(.separator())
-        edit.addItem(item("Find…", #selector(MarkdownWindowController.showFind(_:)), "f"))
-        edit.addItem(item("Find Next", #selector(MarkdownWindowController.findNext(_:)), "g"))
-        edit.addItem(item("Find Previous", #selector(MarkdownWindowController.findPrevious(_:)), "g", modifiers: [.command,.shift]))
+        let find = submenu("Find", in: edit)
+        find.addItem(item("Find…", #selector(MarkdownWindowController.showFind(_:)), "f"))
+        find.addItem(item("Find Next", #selector(MarkdownWindowController.findNext(_:)), "g"))
+        find.addItem(item("Find Previous", #selector(MarkdownWindowController.findPrevious(_:)), "g", modifiers: [.command,.shift]))
+        find.addItem(item("Use Selection for Find", #selector(MarkdownWindowController.useSelectionForFind(_:)), "e"))
+        let spelling = submenu("Spelling and Grammar", in: edit)
+        spelling.addItem(item("Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:)), ":"))
+        spelling.addItem(item("Check Document Now", #selector(NSText.checkSpelling(_:)), ";"))
+        spelling.addItem(.separator())
+        spelling.addItem(item("Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:))))
+        spelling.addItem(item("Check Grammar With Spelling", #selector(NSTextView.toggleGrammarChecking(_:))))
+        spelling.addItem(item("Correct Spelling Automatically", #selector(NSTextView.toggleAutomaticSpellingCorrection(_:))))
+        let transformations = submenu("Transformations", in: edit)
+        transformations.addItem(item("Make Upper Case", #selector(NSResponder.uppercaseWord(_:))))
+        transformations.addItem(item("Make Lower Case", #selector(NSResponder.lowercaseWord(_:))))
+        transformations.addItem(item("Capitalize", #selector(NSResponder.capitalizeWord(_:))))
+        let speech = submenu("Speech", in: edit)
+        speech.addItem(item("Start Speaking", #selector(NSTextView.startSpeaking(_:))))
+        speech.addItem(item("Stop Speaking", #selector(NSTextView.stopSpeaking(_:))))
 
         let format = submenu("Format", in: root)
         command(format, "Bold", "bold", "b")
         command(format, "Italic", "italic", "i")
         command(format, "Strikethrough", "strike", "x", modifiers: [.command,.shift])
-        command(format, "Inline Code", "code", "e")
+        command(format, "Inline Code", "code", "e", modifiers: [.command,.shift])
         format.addItem(.separator())
         command(format, "Paragraph", "paragraph", "0", modifiers: [.command,.option])
         for level in 1...6 { command(format, "Heading \(level)", "heading", "\(level)", modifiers: [.command,.option], payload: ["level": level]) }
@@ -126,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(table, "Delete Table", "deleteTable")
 
         let view = submenu("View", in: root)
-        view.addItem(item("Show Outline", #selector(MarkdownWindowController.toggleOutline(_:)), "1", modifiers: [.command,.shift]))
+        view.addItem(item("Show Outline", #selector(MarkdownWindowController.toggleOutline(_:)), "s", modifiers: [.command,.control]))
         view.addItem(.separator())
         for (index,title) in ["Preview", "Visual Editor", "Markdown Source"].enumerated() {
             let menuItem = item(title, #selector(MarkdownWindowController.selectMode(_:)), "\(index+1)", modifiers: [.command])
@@ -134,34 +154,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.addItem(menuItem)
         }
         view.addItem(.separator())
-        view.addItem(item("Typography…", #selector(MarkdownWindowController.showTypography(_:))))
         view.addItem(item("Choose Display Font…", #selector(DisplayFontController.showFonts(_:)), "t", target: DisplayFontController.shared))
         view.addItem(item("Increase Text Size", #selector(MarkdownWindowController.increaseTextSize(_:)), "+"))
         view.addItem(item("Decrease Text Size", #selector(MarkdownWindowController.decreaseTextSize(_:)), "-"))
         view.addItem(item("Actual Text Size", #selector(MarkdownWindowController.resetTextSize(_:)), "0"))
         view.addItem(.separator())
+        view.addItem(item("Show Toolbar", #selector(NSWindow.toggleToolbarShown(_:)), "t", modifiers: [.command,.option]))
+        view.addItem(item("Customize Toolbar…", #selector(NSWindow.runToolbarCustomizationPalette(_:))))
+        view.addItem(.separator())
         view.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", modifiers: [.command,.control]))
+
         let window = submenu("Window", in: root)
         NSApp.windowsMenu = window
         window.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         window.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
         window.addItem(.separator())
         window.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
+
         let help = submenu("Help", in: root)
-        help.addItem(item("mdview Guide", #selector(showGuide(_:)), target: self))
+        help.addItem(item("mdview Help", #selector(showGuide(_:)), "?", target: self))
         NSApp.helpMenu = help
     }
     @objc private func makeDefault(_ sender: Any?) {
-        let types = Set(["net.daringfireball.markdown", "public.markdown", UTType(filenameExtension: "md")?.identifier ?? "net.daringfireball.markdown"])
-        var status: OSStatus = noErr
+        var types: [UTType] = [UTType("net.daringfireball.markdown"), UTType("public.markdown"), UTType(filenameExtension: "md")].compactMap { $0 }
+        types = Array(Set(types))
+        let group = DispatchGroup()
+        var failure: Error?
         for type in types {
-            let result = LSSetDefaultRoleHandlerForContentType(type as CFString, .all, "com.jonerik.mdview" as CFString)
-            if result != noErr { status = result }
+            group.enter()
+            NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpen: type) { error in
+                DispatchQueue.main.async { if let error { failure = error }; group.leave() }
+            }
         }
-        let alert = NSAlert()
-        alert.messageText = status == noErr ? "Markdown files open in mdview" : "Set mdview as your Markdown app"
-        alert.informativeText = status == noErr ? "Double-click a .md file in Finder to open it here." : "In Finder, select a Markdown file, choose Get Info, select mdview under Open with, then click Change All."
-        alert.runModal()
+        group.notify(queue: .main) {
+            let alert = NSAlert()
+            alert.messageText = failure == nil ? "Markdown files open in mdview" : "Set mdview as your Markdown app"
+            alert.informativeText = failure == nil ? "Double-click a .md file in Finder to open it here." : "In Finder, select a Markdown file, choose Get Info, select mdview under Open with, then click Change All."
+            alert.runModal()
+        }
     }
     @objc private func showGuide(_ sender: Any?) {
         let doc = MarkdownDocument()

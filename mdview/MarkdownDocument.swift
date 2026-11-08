@@ -2,37 +2,65 @@ import AppKit
 
 @objc(MarkdownDocument)
 final class MarkdownDocument: NSDocument {
+    static let markdownType = "net.daringfireball.markdown"
+
+    /// The byte encodings mdview reads. An edited document is written back in the
+    /// encoding it arrived in, so a UTF-16 or BOM-prefixed file stays that way.
+    enum TextEncoding: Equatable {
+        case utf8, utf8BOM, utf16LittleEndian, utf16BigEndian
+        static func detect(_ data: Data) -> TextEncoding {
+            if data.starts(with: [0xFF, 0xFE]) { return .utf16LittleEndian }
+            if data.starts(with: [0xFE, 0xFF]) { return .utf16BigEndian }
+            if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8BOM }
+            return .utf8
+        }
+        var byteOrderMark: Data {
+            switch self {
+            case .utf8: return Data()
+            case .utf8BOM: return Data([0xEF, 0xBB, 0xBF])
+            case .utf16LittleEndian: return Data([0xFF, 0xFE])
+            case .utf16BigEndian: return Data([0xFE, 0xFF])
+            }
+        }
+        var stringEncoding: String.Encoding {
+            switch self {
+            case .utf8, .utf8BOM: return .utf8
+            case .utf16LittleEndian: return .utf16LittleEndian
+            case .utf16BigEndian: return .utf16BigEndian
+            }
+        }
+    }
+
     var markdown = ""
+    private(set) var encoding: TextEncoding = .utf8
     private var originalData: Data?
     private var originalText: String?
     override class var autosavesInPlace: Bool { true }
     override class var preservesVersions: Bool { true }
-    override var autosavingFileType: String? { "net.daringfireball.markdown" }
+    override var autosavingFileType: String? { Self.markdownType }
 
     override init() {
         super.init()
         hasUndoManager = true
+        // Documents created directly (the welcome guide) need a type for Save to offer .md.
+        fileType = Self.markdownType
     }
     override func makeWindowControllers() {
         addWindowController(MarkdownWindowController(markdownDocument: self))
     }
     override func data(ofType typeName: String) throws -> Data {
         if let originalData, markdown == originalText { return originalData }
-        guard let data = markdown.data(using: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
-        return data
+        guard let body = markdown.data(using: encoding.stringEncoding) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+        return encoding.byteOrderMark + body
     }
     override func read(from data: Data, ofType typeName: String) throws {
-        let text: String?
-        if data.starts(with: [0xFF,0xFE]) || data.starts(with: [0xFE,0xFF]) {
-            text = String(data: data, encoding: .utf16)
-        } else {
-            let payload = data.starts(with: [0xEF,0xBB,0xBF]) ? data.dropFirst(3) : data[...]
-            text = String(data: payload, encoding: .utf8)
-        }
-        guard let text, !text.contains("\0") else {
+        let detected = TextEncoding.detect(data)
+        let payload = data.dropFirst(detected.byteOrderMark.count)
+        guard let text = String(data: payload, encoding: detected.stringEncoding), !text.contains("\0") else {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadInapplicableStringEncodingError, userInfo: [NSLocalizedDescriptionKey: "This file isn’t readable Markdown.", NSLocalizedRecoverySuggestionErrorKey: "Save the file as UTF-8 or UTF-16 text, then open it again."])
         }
         markdown = text
+        encoding = detected
         originalText = text
         originalData = data
         for controller in windowControllers { (controller as? MarkdownWindowController)?.reloadDocument() }
