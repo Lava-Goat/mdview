@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
 import {build} from 'esbuild';
 import {mkdir,copyFile,readdir,readFile,writeFile} from 'node:fs/promises';
 await mkdir('dist',{recursive:true});

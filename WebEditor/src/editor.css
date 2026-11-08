@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright © 2026 Lava Goat Software */
 :root{color-scheme:light dark;--body-font:ui-serif,Georgia,serif;--font-size:18px;--line-height:1.68;--content-width:720px;--paper:#fff;--ink:#292b2e;--muted:#83868c;--rule:#e6e7eb;--accent:#326bd4;--code:#f5f6f8;--quote:#647188;--select:#c7dcff}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--paper:#1e1f21;--ink:#e7e7e9;--muted:#92969f;--rule:#3a3c41;--accent:#8cb5ff;--code:#282a2e;--quote:#adb9cd;--select:#294f7c}}
 :root[data-theme=dark]{--paper:#1e1f21;--ink:#e7e7e9;--muted:#92969f;--rule:#3a3c41;--accent:#8cb5ff;--code:#282a2e;--quote:#adb9cd;--select:#294f7c}

@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright © 2026 Lava Goat Software
 set -euo pipefail
 PROJECT_ROOT="${0:A:h:h}"
 BUILD_OUTPUT_ROOT="${MDVIEW_DERIVED_DATA:-$PROJECT_ROOT/.build/DerivedData}"

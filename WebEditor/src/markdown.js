@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
 import {Schema, Fragment} from 'prosemirror-model';
 import {schema as basicSchema, MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer} from 'prosemirror-markdown';
 import {tableNodes} from 'prosemirror-tables';

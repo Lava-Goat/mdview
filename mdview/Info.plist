@@ -16,7 +16,7 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticTermination</key><true/>
     <key>NSSupportsSuddenTermination</key><false/>
-    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Jon-Erik. All rights reserved.</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Lava Goat Software. Licensed under the GNU AGPL v3.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
       <dict>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
 import AppKit
 
 /// A compact sheet that asks for one or two values. Sheets, not alerts, are the Mac

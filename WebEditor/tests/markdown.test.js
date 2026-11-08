@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EditorState} from 'prosemirror-state';

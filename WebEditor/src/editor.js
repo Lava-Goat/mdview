@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
 import {EditorState, Plugin, PluginKey, TextSelection, AllSelection} from 'prosemirror-state';
 import {Slice} from 'prosemirror-model';
 import {EditorView, Decoration, DecorationSet} from 'prosemirror-view';

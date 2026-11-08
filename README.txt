@@ -67,3 +67,11 @@ handles structured rich editing and Markdown conversion. NSTextView
 provides the optional source editor. No server or network connection is
 needed for the editor. Remote images/links may access the network.
 Open-source licenses are bundled in the app and editor directory.
+
+License
+Copyright © 2026 Lava Goat Software. mdview is free software: you can
+redistribute it and/or modify it under the terms of the GNU Affero General
+Public License as published by the Free Software Foundation, either version
+3 of the License, or (at your option) any later version. It is distributed
+WITHOUT ANY WARRANTY; see LICENSE for the full text. Bundled third-party
+components keep their own licenses, listed in the app and in mdview/Editor.
