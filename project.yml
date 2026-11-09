@@ -4,13 +4,13 @@ options:
   deploymentTarget:
     macOS: '14.0'
   createIntermediateGroups: true
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 settings:
   base:
     SWIFT_VERSION: '5.0'
     MACOSX_DEPLOYMENT_TARGET: '14.0'
-    DEVELOPMENT_TEAM: 7229RDFA76
-    CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_IDENTITY: Apple Development
     ENABLE_HARDENED_RUNTIME: YES
     ENABLE_APP_SANDBOX: NO
     PRODUCT_NAME: mdview

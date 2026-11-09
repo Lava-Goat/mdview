@@ -45,24 +45,23 @@ Build in Xcode
 The Xcode project and the compiled editor are checked in, so Xcode is the
 only tool you need.
   1. Clone this repository and open mdview.xcodeproj in Xcode.
-  2. Select the mdview target, open Signing & Capabilities, and choose how
-     to sign. The project names its author's team, 7229RDFA76, so on any
-     other Mac the build stops with a signing error until you change it.
-       - With an Apple account in Xcode > Settings > Accounts (a free one
-         works), choose your own team from the Team menu.
-       - Without one, set Team to None and Signing Certificate to
-         Sign to Run Locally.
-  3. Choose Product > Run (Command-R).
+  2. Choose Product > Run (Command-R).
+
+Signing
+By default the app is signed to run locally, which needs no Apple account
+and no change to the project. To sign with your own team, create
+Config/Local.xcconfig with these two lines (Git ignores the file):
+  DEVELOPMENT_TEAM = <your team ID>
+  CODE_SIGN_IDENTITY = Apple Development
+Builds in Xcode, in Terminal and by build.sh all use it. The defaults
+live in Config/Signing.xcconfig.
 
 Build in Terminal
-This command builds a universal Release app without an Apple account:
+This command builds a universal Release app:
   xcodebuild -project mdview.xcodeproj -scheme mdview \
     -configuration Release -destination 'generic/platform=macOS' \
-    -derivedDataPath .build/DerivedData \
-    DEVELOPMENT_TEAM= CODE_SIGN_IDENTITY=- build
+    -derivedDataPath .build/DerivedData build
 The app appears at .build/DerivedData/Build/Products/Release/mdview.app.
-To sign with your own team, pass DEVELOPMENT_TEAM=<your team ID> and leave
-out CODE_SIGN_IDENTITY=-.
 
 Install
 Quit mdview if it is running, then run:
@@ -76,12 +75,12 @@ Make Default Markdown App can switch it later.
 
 Regenerate the project and editor
 To rebuild everything from source, install Xcode, Node with npm, and
-XcodeGen, set DEVELOPMENT_TEAM in project.yml to your own team ID, and run:
+XcodeGen, then run:
   ./Scripts/build.sh
 The script installs the locked npm packages, bundles the offline editor,
-regenerates the Xcode project, and builds a signed universal Release app
-in .build/DerivedData. To build elsewhere, set MDVIEW_DERIVED_DATA for
-both build.sh and install.sh.
+regenerates the Xcode project from project.yml, and builds a universal
+Release app in .build/DerivedData, signed as described under Signing. To
+build elsewhere, set MDVIEW_DERIVED_DATA for both build.sh and install.sh.
 
 Tests
   (cd WebEditor && npm ci && npm test)

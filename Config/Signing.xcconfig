@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright © 2026 Lava Goat Software
+//
+// Code signing for mdview. By default the app is signed to run locally,
+// so a fresh clone builds in Xcode or xcodebuild without an Apple account.
+//
+// To sign with your own team instead, create Config/Local.xcconfig, which
+// Git ignores, containing these two lines:
+//   DEVELOPMENT_TEAM = <your team ID>
+//   CODE_SIGN_IDENTITY = Apple Development
+
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+CODE_SIGN_IDENTITY = -
+
+#include? "Local.xcconfig"

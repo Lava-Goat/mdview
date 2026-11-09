@@ -5,3 +5,4 @@ DerivedData/
 xcuserdata/
 WebEditor/node_modules/
 WebEditor/dist/
+Config/Local.xcconfig
