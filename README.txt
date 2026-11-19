@@ -36,10 +36,16 @@ extensions are preserved as inert content and can be edited in Source.
 Images resolve relative to the document; local images must live inside
 its folder (or a descendant). Inline scripts in Markdown do not execute.
 
-Requirements
-mdview runs on macOS 14 or later, on Apple silicon or Intel. There is no
-prebuilt download, so build it from source with Xcode 16 or later. This
-version was built with Xcode 27.
+Download
+The latest release is at https://github.com/Lava-Goat/mdview/releases/latest
+Download the zip, open it, and drag mdview.app into Applications. Releases
+are signed with a Developer ID and notarized by Apple, so they open without
+Gatekeeper warnings. mdview runs on macOS 14 or later, on Apple silicon or
+Intel. Choose mdview > Make Default Markdown App to open .md files in it.
+
+Requirements for building
+To build from source you need Xcode 16 or later. This version was built
+with Xcode 27.
 
 Build in Xcode
 The Xcode project and the compiled editor are checked in, so Xcode is the
