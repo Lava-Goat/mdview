@@ -1,0 +1,10 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="editor/index.html">../mdview/Editor/index.html</file>
+    <file alias="editor/editor.css">../mdview/Editor/editor.css</file>
+    <file alias="editor/editor.js">../mdview/Editor/editor.js</file>
+    <file alias="mdview.png">../mdview/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png</file>
+    <file>bridge.js</file>
+    <file>welcome.md</file>
+  </qresource>
+</RCC>

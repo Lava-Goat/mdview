@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=mdview
+GenericName=Markdown Editor
+Comment=Read and edit Markdown in Preview, Edit, and Source views
+Exec=mdview %F
+Icon=com.jonerik.mdview
+Terminal=false
+Categories=Qt;KDE;Utility;TextEditor;
+Keywords=markdown;md;preview;editor;writing;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=mdview

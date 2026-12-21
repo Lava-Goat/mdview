@@ -1,6 +1,12 @@
 mdview 1.2
 
-A native macOS document app for reading and editing Markdown.
+A Markdown reader and editor for macOS and KDE Plasma.
+
+Linux / KDE Plasma 6
+See linux/README.md for the Qt 6 build, desktop integration and shortcuts.
+Both versions use the bundled editor in mdview/Editor.
+
+macOS
 
 Use Preview for reading, Edit to write directly on the rendered page, or
 Source for the Markdown text (Command-1, 2, 3). Typography in the toolbar
