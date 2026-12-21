@@ -11,3 +11,9 @@ Keywords=markdown;md;preview;editor;writing;
 MimeType=text/markdown;text/x-markdown;
 StartupNotify=true
 StartupWMClass=mdview
+Actions=NewDocument;
+
+[Desktop Action NewDocument]
+Name=New Document
+Icon=document-new
+Exec=mdview --new

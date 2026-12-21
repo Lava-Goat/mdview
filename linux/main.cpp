@@ -14,13 +14,14 @@ int main(int argc, char **argv)
     app.setApplicationName("mdview");
     app.setApplicationVersion(MDVIEW_VERSION);
     app.setDesktopFileName("com.jonerik.mdview");
-    app.setWindowIcon(QIcon(":/mdview.png"));
     QIcon::setFallbackThemeName("breeze");
+    app.setWindowIcon(QIcon::fromTheme("com.jonerik.mdview", QIcon(":/icons/mdview.svg")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Read and edit Markdown documents.");
     parser.addHelpOption();
     parser.addVersionOption();
+    parser.addOption({"new", "Start with a blank document."});
     parser.addPositionalArgument("files", "Local Markdown files to open.", "[files…]");
     parser.process(app);
 
@@ -28,7 +29,7 @@ int main(int argc, char **argv)
     for (const QString &file : parser.positionalArguments())
         window->open(file);
     if (!window->current()) {
-        if (parser.positionalArguments().isEmpty() && !QSettings().value("welcomeShown").toBool()) {
+        if (!parser.isSet("new") && parser.positionalArguments().isEmpty() && !QSettings().value("welcomeShown").toBool()) {
             window->welcome();
             QSettings().setValue("welcomeShown", true);
         } else {

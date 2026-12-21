@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+  <defs>
+    <linearGradient id="paper" x2="0.2" y2="1">
+      <stop stop-color="#fffefb"/><stop offset="0.6" stop-color="#faf8f2"/><stop offset="1" stop-color="#e7e3da"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0.15" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#637689"/><stop offset="0.2" stop-color="#384657"/>
+      <stop offset="0.52" stop-color="#273548"/><stop offset="1" stop-color="#16212e"/>
+    </linearGradient>
+    <linearGradient id="handle" x2="1" y2="0">
+      <stop stop-color="#1d2937"/><stop offset="0.23" stop-color="#4b5e71"/>
+      <stop offset="0.48" stop-color="#293849"/><stop offset="1" stop-color="#101a25"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="0.42" cy="0.35" r="0.68">
+      <stop stop-color="#fff"/><stop offset="0.65" stop-color="#f4fcff"/>
+      <stop offset="0.9" stop-color="#d3effd"/><stop offset="1" stop-color="#91caef"/>
+    </radialGradient>
+  </defs>
+  <rect x="7" y="8" width="110" height="113" rx="25" opacity=".15"/>
+  <rect x="7.5" y="6.5" width="109" height="111" rx="24" fill="url(#paper)" stroke="#555341" stroke-opacity=".28"/>
+  <path d="M10 29Q12 9 32 9H91Q111 9 114 29" fill="none" stroke="white" stroke-width="2" opacity=".85"/>
+  <!-- Markdown heading, body and task list on the source page. -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 19L25 34M36 19L33 34M23 24H39M22 30H38" stroke="#147ec1" stroke-width="3.3"/>
+    <path d="M48 26.5H94" stroke="#435666" stroke-width="6"/>
+    <path d="M23 45H45M23 54H64M23 63H55M23 72H45M34 87H62M34 99H53"
+          stroke="#9ea6a6" stroke-width="3.8"/>
+    <path d="M21 86L23.5 88.5L28 83" stroke="#147ec1" stroke-width="3"/>
+    <rect x="21.5" y="96" width="6" height="6" rx="1.2" stroke="#147ec1" stroke-width="2"/>
+  </g>
+  <!-- The handle projects slightly beyond the page, as on the Mac icon. -->
+  <g opacity=".13" fill="#17222e">
+    <circle cx="71" cy="71" r="36"/>
+    <path d="M91 92L114 115" stroke="#17222e" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(71 67) rotate(-45)">
+    <rect x="-5" y="31" width="10" height="16" fill="#344b61"/>
+    <rect x="-8" y="38" width="16" height="33" rx="7" fill="url(#handle)"/>
+    <path d="M-5 45V63" stroke="#8c9dae" stroke-width="1.5" opacity=".65" stroke-linecap="round"/>
+  </g>
+  <circle cx="71" cy="67" r="35" fill="url(#frame)" stroke="#132233" stroke-width=".8"/>
+  <circle cx="71" cy="67" r="28.5" fill="url(#glass)" stroke="#98b6c7" stroke-width="1.7"/>
+  <path d="M49 60A23 23 0 0 1 81 46" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" opacity=".95"/>
+  <!-- Draw the magnified serif M as an outline, independent of the installed fonts. -->
+  <path fill="#153d60" d="M51 53H63L72 73L80 53H91V55L87 56V78L91 79V81H76V79L80 78V60L71 81H68.5L59 60V78L63 79V81H51V79L55 78V56L51 55Z"/>
+</svg>
