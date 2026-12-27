@@ -1,4 +1,4 @@
-mdview 1.2
+mdview 1.3
 
 A native macOS document app for reading and editing Markdown.
 
@@ -38,10 +38,22 @@ its folder (or a descendant). Inline scripts in Markdown do not execute.
 
 Download
 The latest release is at https://github.com/Lava-Goat/mdview/releases/latest
-Download the zip, open it, and drag mdview.app into Applications. Releases
-are signed with a Developer ID and notarized by Apple, so they open without
-Gatekeeper warnings. mdview runs on macOS 14 or later, on Apple silicon or
-Intel. Choose mdview > Make Default Markdown App to open .md files in it.
+On macOS 14 or later, download mdview-1.3.zip, open it, and drag mdview.app
+into Applications. The app is signed with a Developer ID and notarized by
+Apple. It runs on Apple silicon and Intel. Choose mdview > Make Default
+Markdown App to open .md files in it.
+
+For KDE Plasma 6 on Debian 13, download the .deb for your processor (amd64
+for Intel or AMD, arm64 for 64-bit Arm) and open it in Discover. The Linux
+source and build instructions are on the kde branch in linux/README.md.
+
+Changes in 1.3
+Large tables open faster, and Find and word counting do less work on each
+edit. The visual editor keeps line breaks in tables, indentation in nested
+code fences and complete image descriptions. Source and Preview agree on
+headings after an opening divider. If the visual editor fails to load, the
+app returns to Source with the last synchronized text. Check recent edits
+before saving. On the Mac, zoom now follows the active view.
 
 Requirements for building
 To build from source you need Xcode 16 or later. This version was built
