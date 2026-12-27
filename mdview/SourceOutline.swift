@@ -18,22 +18,22 @@ enum SourceOutline {
         let text = source as NSString
         var result: [SourceHeading] = []
         var fence: (marker: Character, length: Int)?
-        var frontMatter = false
-        var paragraph: (title: String, range: NSRange)?
-        var index = 0, lineNumber = 0
+        var paragraph: NSRange?
+        var index = 0
         while index < text.length {
             var start = 0, next = 0, contentsEnd = 0
             text.getLineStart(&start, end: &next, contentsEnd: &contentsEnd, for: NSRange(location: index, length: 0))
             index = next > index ? next : text.length
-            defer { lineNumber += 1 }
             let range = NSRange(location: start, length: contentsEnd - start)
             let line = text.substring(with: range)
-            let indent = line.prefix(while: { $0 == " " }).count
+            let indent = line.prefix(4).prefix(while: { $0 == " " }).count
             // Four or more leading spaces make indented code, which can hold no heading.
-            let body = indent <= 3 ? String(line.dropFirst(indent)) : ""
-            if lineNumber == 0, line.trimmingCharacters(in: .whitespaces) == "---" { frontMatter = true; continue }
-            if frontMatter {
-                if line.range(of: #"^(---|\.\.\.)\s*$"#, options: .regularExpression) != nil { frontMatter = false }
+            let body = indent == 0 ? line : indent <= 3 ? String(line.dropFirst(indent)) : ""
+            // Match the editor. Without a closing delimiter the first line is a thematic break.
+            if start == 0, line.trimmingCharacters(in: .whitespaces) == "---",
+               let end = source.range(of: #"(?m)^(?:---|\.\.\.)[ \t]*$"#, options: .regularExpression,
+                                      range: String.Index(utf16Offset: index, in: source)..<source.endIndex) {
+                index = NSMaxRange(text.lineRange(for: NSRange(end, in: source)))
                 continue
             }
             if let open = fence {
@@ -47,17 +47,19 @@ enum SourceOutline {
                 if run >= 3, marker == "~" || !body.dropFirst(run).contains("`") { fence = (marker, run); paragraph = nil; continue }
             }
             if body.hasPrefix("#"), let heading = atxHeading(body, range: range) { result.append(heading); paragraph = nil; continue }
-            if let paragraph, let level = setextLevel(body) {
-                result.append(SourceHeading(title: paragraph.title, level: level, range: NSRange(location: paragraph.range.location, length: NSMaxRange(range) - paragraph.range.location)))
-                self.paragraph(nil, into: &result)
+            // Only classify the preceding paragraph if this line could underline it.
+            if let previous = paragraph, let level = setextLevel(body) {
+                let title = text.substring(with: previous).trimmingCharacters(in: .whitespaces)
+                if isParagraphLine(title) {
+                    result.append(SourceHeading(title: title, level: level, range: NSUnionRange(previous, range)))
+                    paragraph = nil
+                    continue
+                }
             }
-            paragraph = isParagraphLine(body) ? (title: body.trimmingCharacters(in: .whitespaces), range: range) : nil
+            paragraph = body.isEmpty || body.first == "\t" ? nil : range
         }
         return result
     }
-
-    // Keeps `paragraph` reset readable at the call site above.
-    private static func paragraph(_ value: (title: String, range: NSRange)?, into result: inout [SourceHeading]) {}
 
     private static func atxHeading(_ body: String, range: NSRange) -> SourceHeading? {
         let hashes = body.prefix(while: { $0 == "#" }).count
@@ -76,14 +78,13 @@ enum SourceOutline {
     }
 
     private static func setextLevel(_ body: String) -> Int? {
-        let trimmed = body.trimmingCharacters(in: .whitespaces)
-        guard let first = trimmed.first, first == "=" || first == "-", trimmed.allSatisfy({ $0 == first }) else { return nil }
+        guard let first = body.first, first == "=" || first == "-",
+              body.drop(while: { $0 == first }).allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
         return first == "=" ? 1 : 2
     }
 
     /// Whether a line could be the paragraph text a setext underline turns into a heading.
-    private static func isParagraphLine(_ body: String) -> Bool {
-        let trimmed = body.trimmingCharacters(in: .whitespaces)
+    private static func isParagraphLine(_ trimmed: String) -> Bool {
         guard !trimmed.isEmpty, !"#>|<".contains(trimmed.first!) else { return false }
         if trimmed.range(of: #"^([-+*]|\d{1,9}[.)])(\s|$)"#, options: .regularExpression) != nil { return false }
         if trimmed.range(of: #"^([-*_])(\s*\1){2,}\s*$"#, options: .regularExpression) != nil { return false }

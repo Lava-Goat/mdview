@@ -95,7 +95,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         var range: NSRange? = nil
     }
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
-    private static let wordPattern = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+(?:['’][\\p{L}\\p{N}]+)*")
+    nonisolated private static let wordPattern = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+(?:['’][\\p{L}\\p{N}]+)*")
 
     weak var markdownDocument: MarkdownDocument?
     private let split = NSSplitViewController()
@@ -119,8 +119,12 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     private var webHeadings: [OutlineEntry] = []
     private var outline: [OutlineEntry] = [] { didSet { if outline != oldValue { headingTable.reloadData() } } }
     private var ready = false
+    private var webRevision = 0
+    private var loadingWebDocument = false
+    private var webUnavailable = false
     private var isLoadingSource = false
-    private var sourceUsesCRLF = false
+    private var sourceLineEnding = "\n"
+    private var sourceMatches: SourceMatches?
     private var webNeedsReload = false
     private var canUndoWeb = false
     private var canRedoWeb = false
@@ -130,6 +134,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     private var selection: [String: Any] = [:]
     private var lastFindQuery = ""
     private var sourceStatusWork: DispatchWorkItem?
+    private var sourceRevision = 0
 
     init(markdownDocument: MarkdownDocument) {
         self.markdownDocument = markdownDocument
@@ -188,7 +193,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         if let editorURL {
             webView.loadFileURL(editorURL, allowingReadAccessTo: editorURL.deletingLastPathComponent())
         } else {
-            webView.loadHTMLString("<html><body><h1>Editor resources missing</h1><p>Rebuild mdview with the bundled Editor folder.</p></body></html>", baseURL: nil)
+            useSourceAfterWebFailure()
         }
     }
     private func buildSidebar() {
@@ -352,7 +357,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     // MARK: Editor bridge
 
     private func js(_ method: String, _ arguments: [Any] = [], completion: ((Any?, Error?) -> Void)? = nil) {
-        guard ready || method == "load" else { completion?(nil,nil); return }
+        guard ready else { completion?(nil,nil); return }
         guard let data = try? JSONSerialization.data(withJSONObject: arguments, options: [.fragmentsAllowed]), let json = String(data: data, encoding: .utf8) else { completion?(nil,nil); return }
         webView.evaluateJavaScript("window.mdview && window.mdview.\(method)(...\(json))", completionHandler: completion)
     }
@@ -364,9 +369,12 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "ready":
-            ready = true; reloadDocument(); applyAppearance()
+            ready = true
+            webUnavailable = false
+            loadWebDocument()
+            applyAppearance()
         case "change":
-            if mode != 2, let markdown = body["markdown"] as? String { markdownDocument?.acceptChange(markdown) }
+            if ready, !loadingWebDocument, mode != 2, let markdown = body["markdown"] as? String { markdownDocument?.acceptChange(markdown) }
         case "outline":
             webHeadings = (body["headings"] as? [[String: Any]] ?? []).map { OutlineEntry(title: $0["title"] as? String ?? "Untitled section", level: $0["level"] as? Int ?? 1, id: $0["id"] as? String) }
             if mode != 2 { outline = webHeadings }
@@ -385,26 +393,61 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     static func readingStatus(words: Int) -> String {
         "\(words.formatted()) \(words == 1 ? "word" : "words")  ·  \(max(1,Int(ceil(Double(words)/220)))) min read"
     }
-    static func wordCount(_ text: String) -> Int {
+    nonisolated static func wordCount(_ text: String) -> Int {
         wordPattern.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
     }
     func reloadDocument() {
         guard let doc = markdownDocument else { return }
-        loadSourceText(doc.markdown)
-        if ready {
-            js("load", [["markdown": doc.markdown,"baseURL":"mdview-file:///"]])
-            js("setMode", [mode == 1 ? "edit" : "read"])
-            webNeedsReload = false
+        if mode == 2 { loadSourceText(doc.markdown) }
+        loadWebDocument()
+    }
+    private func loadWebDocument(preserveHistory: Bool = false) {
+        guard ready, let doc = markdownDocument else { return }
+        webRevision += 1
+        let revision = webRevision
+        loadingWebDocument = true
+        webNeedsReload = false
+        js("load", [["markdown": doc.markdown, "baseURL": "mdview-file:///", "preserveHistory": preserveHistory]]) { [weak self] result, error in
+            guard let self, self.webRevision == revision else { return }
+            self.loadingWebDocument = false
+            if error != nil || result as? Bool != true { self.useSourceAfterWebFailure() }
         }
+        if !preserveHistory { js("setMode", [mode == 1 ? "edit" : "read"]) }
+    }
+    // A failed load can leave the previous document in the page. Never save that
+    // buffer or let a late callback replace the most recent native copy.
+    private func useSourceAfterWebFailure() {
+        webRevision += 1
+        modeTransition += 1
+        ready = false
+        loadingWebDocument = false
+        webUnavailable = true
+        if mode != 2 {
+            loadSourceText(markdownDocument?.markdown ?? "")
+            finishMode(2)
+        }
+        modeLabel.stringValue = "Editor unavailable · Check the last changes in Source"
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { useSourceAfterWebFailure() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        useSourceAfterWebFailure()
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        useSourceAfterWebFailure()
     }
     private func loadSourceText(_ text: String) {
         isLoadingSource = true
-        sourceText.string = text
+        sourceMatches = nil
+        sourceLineEnding = text.first(where: { $0 == "\r\n" || $0 == "\r" || $0 == "\n" }).map(String.init) ?? "\n"
+        sourceText.string = Self.normalizedNewlines(text)
         sourceText.undoManager?.removeAllActions()
         applySourceTypography()
         isLoadingSource = false
-        sourceUsesCRLF = text.contains("\r\n")
         if mode == 2 { updateSourceStatus() }
+    }
+    private static func normalizedNewlines(_ text: String) -> String {
+        guard text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
     func documentLocationChanged() { if ready { js("setBaseURL", ["mdview-file:///"]) } }
     func flushEditor(completion: @escaping () -> Void) {
@@ -415,13 +458,18 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     }
     func flushEditorResult(completion: @escaping (Error?) -> Void) {
         guard ready, mode != 2 else { completion(nil); return }
+        let revision = webRevision
         js("getMarkdown") { [weak self] result,error in
+            guard let self, self.webRevision == revision, !self.loadingWebDocument, self.mode != 2 else {
+                completion(CocoaError(.userCancelled))
+                return
+            }
             if let error { completion(error); return }
             guard let value = result as? String else {
                 completion(NSError(domain: "mdview", code: 1, userInfo: [NSLocalizedDescriptionKey: "The editor could not prepare this document for saving.", NSLocalizedRecoverySuggestionErrorKey: "Keep this window open and try saving again."]))
                 return
             }
-            self?.markdownDocument?.acceptChange(value)
+            self.markdownDocument?.acceptChange(value)
             completion(nil)
         }
     }
@@ -440,10 +488,17 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
                 self.finishMode(value)
             }
         } else {
-            if mode == 2 && webNeedsReload {
-                js("load", [["markdown": markdownDocument?.markdown ?? "", "baseURL": "mdview-file:///", "preserveHistory": true]])
-                webNeedsReload = false
+            if webUnavailable {
+                guard let editorURL else { modeGroup?.selectedIndex = mode; return }
+                webView.loadFileURL(editorURL, allowingReadAccessTo: editorURL.deletingLastPathComponent())
             }
+            if mode == 2 && webNeedsReload {
+                loadWebDocument(preserveHistory: true)
+            }
+            sourceRevision += 1
+            sourceStatusWork?.cancel()
+            sourceStatusWork = nil
+            sourceMatches = nil
             finishMode(value)
         }
     }
@@ -494,22 +549,39 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     // MARK: Source editing
 
     func textDidChange(_ notification: Notification) {
-        guard !isLoadingSource else { return }
-        var value = sourceText.string
-        // A file that arrived with Windows line endings keeps them, whichever view edited it.
-        if sourceUsesCRLF { value = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n") }
+        guard mode == 2, !isLoadingSource else { return }
+        sourceMatches = nil
+        var value = Self.normalizedNewlines(sourceText.string)
+        if sourceLineEnding != "\n" { value = value.replacingOccurrences(of: "\n", with: sourceLineEnding) }
         markdownDocument?.acceptChange(value)
         webNeedsReload = true
-        sourceStatusWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.updateSourceStatus() }
-        sourceStatusWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+        updateSourceStatus(delay: 0.2)
     }
-    private func updateSourceStatus() {
-        sourceStatusWork?.cancel(); sourceStatusWork = nil
+    private func updateSourceStatus(delay: TimeInterval = 0) {
+        guard mode == 2 else { return }
+        sourceStatusWork?.cancel()
+        sourceRevision += 1
+        let revision = sourceRevision
         let text = sourceText.string
-        statusLabel.stringValue = Self.readingStatus(words: Self.wordCount(text))
-        outline = SourceOutline.headings(in: text).map { OutlineEntry(title: $0.title, level: $0.level, range: $0.range) }
+        // Parse an immutable snapshot off the main thread. A completed scan can
+        // arrive after a new edit or after switching back to the web outline.
+        let work = DispatchWorkItem { [weak self] in
+            let words = Self.wordCount(text)
+            let headings = SourceOutline.headings(in: text)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mode == 2, revision == self.sourceRevision else { return }
+                self.statusLabel.stringValue = Self.readingStatus(words: words)
+                self.outline = headings.map { OutlineEntry(title: $0.title, level: $0.level, range: $0.range) }
+                self.sourceStatusWork = nil
+                if !self.findBar.isHidden, !self.searchField.stringValue.isEmpty, self.sourceMatches == nil {
+                    let matches = SourceMatches(self.searchField.stringValue, in: text)
+                    self.sourceMatches = matches
+                    self.showMatches(total: matches.ranges.count, current: 0)
+                }
+            }
+        }
+        sourceStatusWork = work
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     // MARK: Outline
@@ -533,7 +605,9 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
             sourceText.setSelectedRange(NSRange(location: min(range.location, length), length: 0))
             // Scrolling from the end first brings the heading to the top of the view.
             sourceText.scrollRangeToVisible(NSRange(location: length, length: 0))
-            sourceText.scrollRangeToVisible(range)
+            if range.location <= length {
+                sourceText.scrollRangeToVisible(NSRange(location: range.location, length: min(range.length, length - range.location)))
+            }
             window?.makeFirstResponder(sourceText)
         } else if let id = entry.id {
             js("scrollToHeading", [id])
@@ -595,25 +669,18 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
         matchLabel.stringValue = total == 0 ? "Not found" : current > 0 ? "\(current) of \(total)" : "\(total) \(total == 1 ? "match" : "matches")"
     }
     private func findInSource(backwards: Bool, initial: Bool = false) {
-        let needle = searchField.stringValue; guard !needle.isEmpty else { matchLabel.stringValue = ""; return }
-        let text = sourceText.string as NSString
-        let selection = initial ? NSRange(location: 0,length: 0) : sourceText.selectedRange()
-        let start = min(text.length,NSMaxRange(selection))
-        let range = backwards ? NSRange(location: 0,length: min(selection.location,text.length)) : NSRange(location: start,length: text.length-start)
-        let options: NSString.CompareOptions = backwards ? [.caseInsensitive,.backwards] : [.caseInsensitive]
-        var found = text.range(of: needle, options: options, range: range)
-        if found.location == NSNotFound { found = text.range(of: needle, options: options) }
-        var total = 0, current = 0, cursor = 0
-        while cursor < text.length {
-            let hit = text.range(of: needle, options: .caseInsensitive, range: NSRange(location: cursor, length: text.length - cursor))
-            if hit.location == NSNotFound { break }
-            total += 1
-            if hit.location == found.location { current = total }
-            cursor = NSMaxRange(hit)
+        let needle = searchField.stringValue
+        guard !needle.isEmpty else { sourceMatches = nil; matchLabel.stringValue = ""; return }
+        if sourceMatches?.query != needle { sourceMatches = SourceMatches(needle, in: sourceText.string) }
+        let selection = initial ? NSRange(location: 0, length: 0) : sourceText.selectedRange()
+        guard let matches = sourceMatches, let index = matches.index(from: selection, backwards: backwards) else {
+            showMatches(total: 0, current: 0)
+            NSSound.beep()
+            return
         }
-        showMatches(total: total, current: current)
-        if found.location != NSNotFound { sourceText.setSelectedRange(found); sourceText.scrollRangeToVisible(found) }
-        else { NSSound.beep() }
+        showMatches(total: matches.ranges.count, current: index + 1)
+        sourceText.setSelectedRange(matches.ranges[index])
+        sourceText.scrollRangeToVisible(matches.ranges[index])
     }
 
     // MARK: Inserting
@@ -680,7 +747,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     private func applyAppearance() {
         let settings = TypographySettings.current
         js("setAppearance", [settings])
-        applySourceTypography(settings)
+        if mode == 2 { applySourceTypography(settings) }
         sourceText.textColor = .textColor; sourceText.backgroundColor = .textBackgroundColor
         let theme = settings["theme"] as? String ?? "system"
         window?.appearance = theme == "light" ? NSAppearance(named: .aqua) : theme == "dark" ? NSAppearance(named: .darkAqua) : nil
@@ -700,9 +767,15 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
     }
     /// The Fonts panel edits whichever view is showing: the source editor in Source view, else the reading view.
     @objc func chooseFont(_ sender: Any?) { DisplayFontController.shared.showFonts(for: mode == 2 ? .source : .reading, sender: sender) }
-    @objc func increaseTextSize(_ sender: Any?) { TypographySettings.set("fontSize", min(144,(TypographySettings.current["fontSize"] as? Double ?? 18)+1)) }
-    @objc func decreaseTextSize(_ sender: Any?) { TypographySettings.set("fontSize", max(6,(TypographySettings.current["fontSize"] as? Double ?? 18)-1)) }
-    @objc func resetTextSize(_ sender: Any?) { TypographySettings.set("fontSize", 18.0) }
+    private func changeTextSize(by delta: Double?) {
+        let target: TypographyTarget = mode == 2 ? .source : .reading
+        let standard = TypographySettings.defaults[target.sizeKey] as! Double
+        let current = TypographySettings.current[target.sizeKey] as? Double ?? standard
+        TypographySettings.set(target.sizeKey, delta.map { min(144, max(6, current + $0)) } ?? standard)
+    }
+    @objc func increaseTextSize(_ sender: Any?) { changeTextSize(by: 1) }
+    @objc func decreaseTextSize(_ sender: Any?) { changeTextSize(by: -1) }
+    @objc func resetTextSize(_ sender: Any?) { changeTextSize(by: nil) }
     @objc func printDocument(_ sender: Any?) {
         guard let window else { return }
         if mode == 2 { setMode(0) }
@@ -754,6 +827,36 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NST
             return mode != 2
         default: return true
         }
+    }
+}
+
+/// Use the same non-overlapping results for counts and for both directions of Find.
+struct SourceMatches {
+    let query: String
+    private(set) var ranges: [NSRange] = []
+
+    init(_ query: String, in source: String) {
+        self.query = query
+        guard !query.isEmpty else { return }
+        let text = source as NSString
+        var cursor = 0
+        while cursor < text.length {
+            let hit = text.range(of: query, options: .caseInsensitive, range: NSRange(location: cursor, length: text.length - cursor))
+            guard hit.location != NSNotFound, hit.length > 0 else { break }
+            ranges.append(hit)
+            cursor = NSMaxRange(hit)
+        }
+    }
+
+    func index(from selection: NSRange, backwards: Bool) -> Int? {
+        guard !ranges.isEmpty else { return nil }
+        var low = 0, high = ranges.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let before = backwards ? NSMaxRange(ranges[mid]) <= selection.location : ranges[mid].location < NSMaxRange(selection)
+            if before { low = mid + 1 } else { high = mid }
+        }
+        return backwards ? (low + ranges.count - 1) % ranges.count : low % ranges.count
     }
 }
 
