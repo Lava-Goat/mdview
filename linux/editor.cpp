@@ -213,7 +213,7 @@ void Editor::js(const QString &method, const QJsonArray &args)
 
 void Editor::receive(const QJsonObject &m)
 {
-    if (failed)
+    if (failed || m["serial"].toInt() != loadSerial)
         return;
     const QString type = m["type"].toString();
     if (type == "outline" && mode == Source)
@@ -253,8 +253,14 @@ void Editor::loadWeb(bool preserveHistory)
     if (!ready)
         return;
     webText = doc.text;
-    js("load", {QJsonObject{{"markdown", webText}, {"baseURL", baseUrl},
-                            {"preserveHistory", preserveHistory}}});
+    const int serial = ++loadSerial;
+    const QJsonObject options{{"markdown", webText}, {"baseURL", baseUrl},
+                              {"preserveHistory", preserveHistory}};
+    web->page()->runJavaScript("window.desktopDocument.load(..." + json({serial, options}) + ")",
+        [this, serial](const QVariant &ok) {
+            if (!failed && serial == loadSerial && !ok.toBool())
+                fallback();
+        });
     js("setMode", {mode == Edit ? "edit" : "read"});
     js("find", {search});
 }
@@ -290,7 +296,7 @@ bool Editor::flush()
     QScopedValueRollback guard(flushing, true);
     QEventLoop loop;
     QVariant result;
-    web->page()->runJavaScript("window.mdview.getMarkdown()",
+    web->page()->runJavaScript("window.desktopDocument.markdown(" + QString::number(loadSerial) + ")",
         [wait = QPointer(&loop), &result](const QVariant &value) {
             if (wait) {
                 result = value;
@@ -299,13 +305,25 @@ bool Editor::flush()
         });
     QTimer::singleShot(8000, &loop, &QEventLoop::quit);
     loop.exec(QEventLoop::ExcludeUserInputEvents);
-    if (result.metaType().id() != QMetaType::QString) {
+    if (failed || result.metaType().id() != QMetaType::QString) {
         emit message("Could not synchronize the editor. Your file has not been overwritten.");
         return false;
     }
     doc.text = webText = result.toString();
     emit updated();
     return true;
+}
+
+bool Editor::prepareAutosave()
+{
+    // A save can pump timer events while waiting for WebEngine. Never
+    // write its previous snapshot mid-flush. Continuous Source typing can
+    // keep restarting the debounce timer, so take a fresh snapshot here.
+    if (flushing)
+        return false;
+    if (mode == Source && sourceTimer.isActive())
+        updateSource();
+    return doc.modified();
 }
 
 bool Editor::setMode(Mode target)
@@ -374,6 +392,7 @@ void Editor::updateSource()
     if (value != doc.text && value != QString(doc.text).replace(QChar::ParagraphSeparator, '\n'))
         doc.text = value;
     words = countWords(doc.text);
+    updateSourceMatches();
     const auto newHeadings = sourceHeadings(doc.text);
     if (headings != newHeadings) {
         headings = newHeadings;
@@ -445,41 +464,51 @@ void Editor::navigate(const QJsonObject &heading)
     }
 }
 
+void Editor::updateSourceMatches()
+{
+    sourceHits.clear();
+    if (!search.isEmpty()) {
+        int offset = 0;
+        while ((offset = doc.text.indexOf(search, offset, Qt::CaseInsensitive)) >= 0) {
+            sourceHits.append(offset);
+            offset += search.size();
+        }
+    }
+    matches = sourceHits.size();
+    matchIndex = 0;
+}
+
 void Editor::find(const QString &query, int step)
 {
+    const bool changed = search != query;
     search = query;
     if (mode != Source) {
         if (step)
             js("command", {step < 0 ? "findPrevious" : "findNext"});
-        else
+        else if (changed)
             js("find", {query});
         return;
     }
 
-    flush();
-    matches = matchIndex = 0;
-    if (!query.isEmpty()) {
-        QList<int> hits;
-        int offset = 0;
-        while ((offset = doc.text.indexOf(query, offset, Qt::CaseInsensitive)) >= 0) {
-            hits.append(offset);
-            offset += query.size();
-        }
-        matches = hits.size();
-        if (matches) {
-            auto cursor = source->textCursor();
-            int i = 0;
-            if (step > 0)
-                i = std::lower_bound(hits.begin(), hits.end(), cursor.selectionEnd()) - hits.begin();
-            if (step < 0)
-                i = std::lower_bound(hits.begin(), hits.end(), cursor.selectionStart()) - hits.begin() - 1;
-            i = (i + matches) % matches;
-            matchIndex = i + 1;
-            cursor.setPosition(hits[i]);
-            cursor.setPosition(hits[i] + query.size(), QTextCursor::KeepAnchor);
-            source->setTextCursor(cursor);
-            source->ensureCursorVisible();
-        }
+    // Rebuild the index on text or query changes only. F3 can then seek
+    // from the cursor without rescanning a large document.
+    if (sourceTimer.isActive())
+        updateSource();
+    else if (changed)
+        updateSourceMatches();
+    if (matches) {
+        auto cursor = source->textCursor();
+        int i = 0;
+        if (step > 0)
+            i = std::lower_bound(sourceHits.cbegin(), sourceHits.cend(), cursor.selectionEnd()) - sourceHits.cbegin();
+        if (step < 0)
+            i = std::lower_bound(sourceHits.cbegin(), sourceHits.cend(), cursor.selectionStart()) - sourceHits.cbegin() - 1;
+        i = (i + matches) % matches;
+        matchIndex = i + 1;
+        cursor.setPosition(sourceHits[i]);
+        cursor.setPosition(sourceHits[i] + query.size(), QTextCursor::KeepAnchor);
+        source->setTextCursor(cursor);
+        source->ensureCursorVisible();
     }
     emit updated();
 }

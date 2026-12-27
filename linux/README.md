@@ -29,7 +29,7 @@ The app uses Qt Widgets, Qt WebEngine and KDE Frameworks. On Plasma, keep the KD
 Run these commands from the repository root. The shared JavaScript bundle and KDE icon artwork are included. Qt renders the launcher icons during the build, using a simplified drawing at 32 pixels and below.
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev qt6-webengine-dev qt6-webchannel-dev libqt6svg6 libkf6syntaxhighlighting-dev
+sudo apt install build-essential file cmake ninja-build qt6-base-dev qt6-webengine-dev qt6-webchannel-dev qt6-svg-plugins libkf6syntaxhighlighting-dev
 cmake -S linux -B .build/kde -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build .build/kde
 ctest --test-dir .build/kde --output-on-failure
@@ -42,7 +42,7 @@ Tests use a real Qt WebEngine process. For a headless session, set `QT_QPA_PLATF
 
 For a per-user Plasma installation, run `./linux/install-user.sh .build/kde`. This installs the executable in `~/.local/bin`, the launcher, scalable and fixed-size icons, and license notices. It refreshes Plasma's menu and Dolphin's Open With list. The launcher works immediately, including in sessions that started before the bin directory existed. Right-click the launcher and select **New Document** to start with a blank page.
 
-For a Debian package, run `(cd .build/kde && cpack -G DEB)`. CPack uses dpkg-shlibdeps from dpkg-dev to determine the required libraries. Install the generated package with Discover or `sudo apt install ./.build/kde/mdview_*.deb`.
+For a Debian package, run `(cd .build/kde && cpack -G DEB)`. CPack uses dpkg-shlibdeps from dpkg-dev and the file utility to determine the required libraries. Install the generated package with Discover or `sudo apt install ./.build/kde/mdview_*.deb`.
 
 ## Files and privacy
 

@@ -2,9 +2,11 @@
 // The shared editor posts to a WebKit message handler during script startup.
 // Buffer messages until Qt's asynchronous channel handshake has completed.
 (() => {
-    let receiver;
+    let receiver, serial = 0, loaded = false;
     const pending = [];
     const postMessage = message => {
+        if (message.type === 'change' && !loaded) return;
+        message.serial = serial;
         if (receiver) receiver.post(message);
         else pending.push(message);
     };
@@ -13,6 +15,20 @@
         receiver = channel.objects.editor;
         pending.splice(0).forEach(postMessage);
     });
+
+    // A failed load can leave the previous ProseMirror state in the page.
+    // Never return that text for a save of the new document.
+    window.desktopDocument = {
+        load(id, options) {
+            serial = id;
+            loaded = false;
+            loaded = window.mdview.load(options);
+            return loaded;
+        },
+        markdown(id) {
+            return loaded && serial === id && window.mdview.getMarkdown();
+        }
+    };
 
     // Reuse the editor's own link validation and heading navigation for Ctrl+click.
     document.addEventListener('click', event => {

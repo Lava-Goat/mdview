@@ -197,14 +197,18 @@ void Window::buildActions()
         modes[i] = action(view, labels[i], names[i], QKeySequence(QString("Ctrl+%1").arg(i + 1)), [this, i] {
             current()->setMode(Editor::Mode(i));
             updateActions();
-            updateOutline();
         });
         modes[i]->setCheckable(true);
         group->addAction(modes[i]);
     }
     view->addSeparator();
-    outlineAction = action(view, "Show &Outline", "view-list-tree", QKeySequence("F4"),
-                           [this](bool show) { outline->setVisible(show); });
+    outlineAction = action(view, "Show &Outline", "view-list-tree", QKeySequence("F4"), [this](bool show) {
+        outline->setVisible(show);
+        if (show)
+            updateOutline();
+        else
+            outline->clear();
+    });
     outlineAction->setCheckable(true);
     view->addSeparator();
     action(view, "Increase Text Size", "zoom-in", QKeySequence::ZoomIn, [this] { zoom(1); })
@@ -478,13 +482,20 @@ void Window::updateActions()
     encoding->setText(codec + "  ·  " + (doc.ending == "\r\n" ? "CRLF" : doc.ending == "\r" ? "CR" : "LF"));
     count->setText(QString("%1 %2  ·  %3 min read").arg(QLocale().toString(editor->words),
         editor->words == 1 ? "word" : "words", QString::number(qMax(1, (editor->words + 219) / 220))));
-    if (!query->text().isEmpty())
-        matches->setText(editor->matches ? QString("%1 of %2").arg(editor->matchIndex).arg(editor->matches)
-                                        : "No matches");
+    if (!query->text().isEmpty()) {
+        if (!editor->matches)
+            matches->setText("No matches");
+        else if (editor->matchIndex)
+            matches->setText(QString("%1 of %2").arg(editor->matchIndex).arg(editor->matches));
+        else
+            matches->setText(editor->matches == 1 ? "1 match" : QString("%1 matches").arg(editor->matches));
+    }
 }
 
 void Window::updateOutline()
 {
+    if (outline->isHidden())
+        return;
     QSignalBlocker block(outline);
     outline->clear();
     if (!current())
@@ -611,8 +622,8 @@ void Window::autosave(Editor *editor)
     // Avoid writing while a dialog is open or synchronizing a different edit.
     // The timer uses the last completed editor update and never opens a dialog.
     auto &doc = editor->doc;
-    if (!doc.modified() || doc.path.isEmpty() || QApplication::activeModalWidget()
-        || !QSettings().value("autosave", false).toBool())
+    if (doc.path.isEmpty() || QApplication::activeModalWidget() || tabs->indexOf(editor) < 0
+        || !QSettings().value("autosave", false).toBool() || !editor->prepareAutosave())
         return;
     if (doc.changedOnDisk()) {
         statusBar()->showMessage("Autosave paused for " + doc.title() + ". The file changed on disk.", 4500);

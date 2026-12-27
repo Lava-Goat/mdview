@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStringTokenizer>
 
 QString Document::title() const
 {
@@ -91,6 +92,12 @@ bool Document::changedOnDisk() const
 
 bool Document::write(const QString &fileName, QString &error)
 {
+    // Match decode(): a paste must not replace a good file with one that
+    // mdview cannot reopen, or let the encoder truncate an unpaired surrogate.
+    if (!text.isValidUtf16() || text.contains(QChar::Null)) {
+        error = "The document contains invalid Unicode or a NUL character. Remove it before saving.";
+        return false;
+    }
     const QByteArray bytes = encode();
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
@@ -143,23 +150,21 @@ QJsonArray sourceHeadings(const QString &text)
     static const QRegularExpression closing(R"((?:^|[ \t]+)#+$)");
     static const QRegularExpression underline(R"(^ {0,3}(=+|-+)\s*$)");
     static const QRegularExpression opening(R"(^ {0,3}(`{3,}(?!`)|~{3,})(.*)$)");
+    static const QRegularExpression frontEnd(R"(\n(?:---|\.\.\.)[ \t]*(?:\n|$))");
     static const QRegularExpression excluded(R"(^(?: {4}|\t)|^\s*(?:[#>|<]|(?:[-+*]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:\s*\1){2,}\s*$))");
     QJsonArray result;
-    QString fence, paragraph;
-    int previous = 0, offset = 0;
-    bool front = false;
-    for (QStringView row : QStringView(text).split('\n')) {
+    QString fence;
+    QStringView paragraph;
+    int previous = 0, offset = 0, firstContent = 0;
+    for (QStringView row : QStringView(text).tokenize(u'\n')) {
         const int position = offset;
         offset += row.size() + 1;
         const QStringView trimmed = row.trimmed();
-        if (position == 0 && trimmed == u"---") {
-            front = true;
+        // A leading thematic break is front matter only if it has a closer.
+        if (position == 0 && trimmed == u"---")
+            firstContent = frontEnd.matchView(text).capturedEnd();
+        if (position < firstContent)
             continue;
-        }
-        if (front) {
-            front = trimmed != u"---" && trimmed != u"...";
-            continue;
-        }
         if (!fence.isEmpty()) {
             if (trimmed.startsWith(fence) && !row.startsWith(u"    ") && !row.startsWith(u'\t')
                 && trimmed.count(fence.front()) == trimmed.size())
@@ -169,7 +174,7 @@ QJsonArray sourceHeadings(const QString &text)
         const auto start = opening.matchView(row);
         if (start.hasMatch() && (start.captured(1).startsWith('~') || !start.captured(2).contains('`'))) {
             fence = start.captured(1);
-            paragraph.clear();
+            paragraph = {};
             continue;
         }
         const auto atx = heading.matchView(row);
@@ -179,11 +184,11 @@ QJsonArray sourceHeadings(const QString &text)
                                       {"title", title.isEmpty() ? "Untitled section" : title}});
         } else if (!paragraph.isEmpty() && underline.matchView(row).hasMatch()) {
             result.append(QJsonObject{{"level", trimmed.front() == '=' ? 1 : 2}, {"position", previous},
-                                      {"title", paragraph}});
-            paragraph.clear();
+                                      {"title", paragraph.toString()}});
+            paragraph = {};
             continue;
         }
-        paragraph = excluded.matchView(row).hasMatch() ? QString() : trimmed.toString();
+        paragraph = excluded.matchView(row).hasMatch() ? QStringView() : trimmed;
         previous = position;
     }
     return result;

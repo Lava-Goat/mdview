@@ -73,8 +73,10 @@ private slots:
             }
         };
         shot("preview");
-        QTest::keyClick(&window, Qt::Key_F4);
         auto tree = window.findChild<QTreeWidget *>();
+        QVERIFY(tree);
+        QCOMPARE(tree->topLevelItemCount(), 0);
+        QTest::keyClick(&window, Qt::Key_F4);
         QVERIFY(tree->isVisible());
         QCOMPARE(tree->topLevelItemCount(), 1);
         QCOMPARE(tree->topLevelItem(0)->childCount(), 3);
@@ -200,6 +202,13 @@ private slots:
         QCOMPARE(headings.at(1).toObject()["level"].toInt(), 2);
         QCOMPARE(headings.last().toObject()["title"].toString(), QString("End"));
         QCOMPARE(countWords("KDE’s 3 views\n東京"), 4);
+        headings = sourceHeadings("---\n# Visible\n\nRésumé\n===\n");
+        QCOMPARE(headings.size(), 2);
+        QCOMPARE(headings.first().toObject()["position"].toInt(), 4);
+        QCOMPARE(headings.last().toObject()["title"].toString(), QString("Résumé"));
+        headings = sourceHeadings("---\n  ---\n# Not a heading\n...\n# Visible");
+        QCOMPARE(headings.size(), 1);
+        QCOMPARE(headings.first().toObject()["title"].toString(), QString("Visible"));
     }
 
     void files()
@@ -217,6 +226,13 @@ private slots:
         Document second;
         QVERIFY(second.read(path, error));
         QCOMPARE(second.text, doc.text);
+        QVERIFY(!second.changedOnDisk());
+        doc.text.append(QChar::Null);
+        QVERIFY(!doc.write(path, error));
+        QVERIFY(doc.modified());
+        QVERIFY(!second.changedOnDisk());
+        doc.text = QString(QChar(0xd800));
+        QVERIFY(!doc.write(path, error));
         QVERIFY(!second.changedOnDisk());
         doc.text = "revised";
         QVERIFY(doc.write(path, error));
@@ -266,6 +282,54 @@ private slots:
         QCOMPARE(editor.matchIndex, 2);
         editor.navigate(editor.headings.last().toObject());
         QCOMPARE(editor.source->textCursor().block().text(), QString("# Another"));
+    }
+
+    void failedVisualLoad()
+    {
+        Document doc;
+        QString error;
+        QVERIFY(doc.decode("Old text", error));
+        Editor editor(doc, Editor::Edit);
+        editor.show();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.ready, 10000);
+        QVERIFY(editor.setMode(Editor::Source));
+        editor.source->setPlainText("Keep these changes");
+        QVERIFY(evaluate(editor, "window.mdview.load = () => {"
+                                 "window.webkit.messageHandlers.mdview.postMessage({type:'change',markdown:'stale'});"
+                                 "return false; }; true").toBool());
+        QVERIFY(editor.setMode(Editor::Edit));
+        // A save immediately after the switch may race the load callback.
+        editor.flush();
+        QTRY_COMPARE(editor.mode, Editor::Source);
+        QVERIFY(!editor.ready);
+        QCOMPARE(editor.doc.text, QString("Keep these changes"));
+        QCOMPARE(editor.source->toPlainText(), editor.doc.text);
+        QVERIFY(editor.doc.modified());
+    }
+
+    void sourceFindAndAutosave()
+    {
+        Document doc;
+        QString error;
+        QVERIFY(doc.decode("One two ONE", error));
+        Editor editor(doc, Editor::Source);
+        editor.find("one");
+        QCOMPARE(editor.matches, 2);
+        QCOMPARE(editor.selectedText(), QString("One"));
+        editor.find("one", -1);
+        QCOMPARE(editor.selectedText(), QString("ONE"));
+        editor.source->insertPlainText("three");
+        QVERIFY(editor.prepareAutosave());
+        QCOMPARE(editor.doc.text, QString("One two three"));
+        QCOMPARE(editor.matches, 1);
+        QCOMPARE(editor.matchIndex, 0);
+        editor.find("one", 1);
+        QCOMPARE(editor.selectedText(), QString("One"));
+        editor.source->insertPlainText("four");
+        QTRY_COMPARE(editor.matches, 0);
+        editor.find("three");
+        QCOMPARE(editor.matches, 1);
+        QCOMPARE(editor.selectedText(), QString("three"));
     }
 
     void sourceRoundTrip()

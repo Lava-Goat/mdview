@@ -40,6 +40,7 @@ public:
     bool canUndo = false, canRedo = false;
 
     bool flush();
+    bool prepareAutosave();
     bool setMode(Mode target);
     void focusEditor();
     void reload();
@@ -65,6 +66,7 @@ private:
     void openLink(const QUrl &url);
     void loadSource();
     void updateSource();
+    void updateSourceMatches();
     void loadWeb(bool preserveHistory);
     void setLineHeight();
     void fallback();
@@ -73,8 +75,10 @@ private:
     KSyntaxHighlighting::SyntaxHighlighter *highlight;
     QTimer sourceTimer;
     QString webText;
+    int loadSerial = 0;
     QJsonArray webHeadings;
     QString search;
+    QList<int> sourceHits;
     bool flushing = false;
     bool failed = false;
 };
