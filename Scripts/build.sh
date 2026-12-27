@@ -10,5 +10,6 @@ cd "$PROJECT_ROOT"
 mkdir -p mdview/Editor
 rsync -a --delete WebEditor/dist/ mdview/Editor/
 xcodegen generate
-xcodebuild -project mdview.xcodeproj -scheme mdview -configuration Release -derivedDataPath "$BUILD_OUTPUT_ROOT" -destination 'generic/platform=macOS' ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO build
+xcodebuild -project mdview.xcodeproj -scheme mdview -configuration Release -derivedDataPath "$BUILD_OUTPUT_ROOT" -destination 'generic/platform=macOS' build
+[[ "$(lipo -archs "$BUILD_OUTPUT_ROOT/Build/Products/Release/mdview.app/Contents/MacOS/mdview")" == arm64 ]]
 echo "Built: $BUILD_OUTPUT_ROOT/Build/Products/Release/mdview.app"

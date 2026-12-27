@@ -1,4 +1,4 @@
-mdview 1.3
+mdview 1.3.1
 
 A Markdown reader and editor for macOS and KDE Plasma.
 
@@ -44,10 +44,10 @@ its folder (or a descendant). Inline scripts in Markdown do not execute.
 
 Download
 The latest release is at https://github.com/Lava-Goat/mdview/releases/latest
-On macOS 14 or later, download mdview-1.3.zip, open it, and drag mdview.app
-into Applications. The app is signed with a Developer ID and notarized by
-Apple. It runs on Apple silicon and Intel. Choose mdview > Make Default
-Markdown App to open .md files in it.
+On a Mac with Apple silicon running macOS 14 or later, download
+mdview-1.3.1-arm64.zip, open it, and drag mdview.app into Applications.
+The app is signed with a Developer ID and notarized by Apple. Choose
+mdview > Make Default Markdown App to open .md files in it.
 
 For KDE Plasma 6 on Debian 13, download the .deb for your processor (amd64
 for Intel or AMD, arm64 for 64-bit Arm) and open it in Discover. The Linux
@@ -81,7 +81,7 @@ Builds in Xcode, in Terminal and by build.sh all use it. The defaults
 live in Config/Signing.xcconfig.
 
 Build in Terminal
-This command builds a universal Release app:
+This command builds an Apple silicon (arm64) Release app:
   xcodebuild -project mdview.xcodeproj -scheme mdview \
     -configuration Release -destination 'generic/platform=macOS' \
     -derivedDataPath .build/DerivedData build
@@ -102,7 +102,7 @@ To rebuild everything from source, install Xcode, Node with npm, and
 XcodeGen, then run:
   ./Scripts/build.sh
 The script installs the locked npm packages, bundles the offline editor,
-regenerates the Xcode project from project.yml, and builds a universal
+regenerates the Xcode project from project.yml, and builds an arm64
 Release app in .build/DerivedData, signed as described under Signing. To
 build elsewhere, set MDVIEW_DERIVED_DATA for both build.sh and install.sh.
 
