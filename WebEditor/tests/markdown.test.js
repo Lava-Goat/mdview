@@ -33,3 +33,65 @@ test('heading anchors follow GitHub slug rules',()=>{
   assert.equal(headingSlug('Café 日本語 👩🏽‍💻'),'café-日本語');
   assert.equal(headingSlug('!!!'),'section');
 });
+
+test('nested multiline blocks keep their container when reserialized',()=>{
+  const examples=[
+    '> ```swift\n> let x = 1\n> ```\n',
+    '- Example\n\n  ```\n  one\n  two\n  ```\n',
+    '> <div>\n> preserved HTML\n> </div>\n',
+    '> |foo|bar|\n> |---|---|\n> |a<br>b|b|\n',
+    '~~~lang`name\na ~~~ b\n~~~\n',
+    '***\n\nStill a paragraph\n\n***\n'
+  ];
+  for(const source of examples){
+    const {doc}=parseMarkdown(source);
+    const result=parseMarkdown(serializer.serialize(doc));
+    result.doc.check();
+    assert.ok(result.doc.eq(doc),source);
+  }
+});
+
+test('edited tables retain hard breaks and escaped pipes in inline code',()=>{
+  const {doc}=parseMarkdown('| A | B |\n| --- | --- |\n| a<br>b | `x\\\\|y` |\n');
+  const out=serializer.serialize(doc);
+  assert.match(out,/a<br>b/);
+  assert.ok(parseMarkdown(out).doc.eq(doc));
+});
+
+test('code with many isolated backticks can be saved',()=>{
+  const code='`x'.repeat(150000);
+  const node=schema.nodes.code_block.create(null,schema.text(code));
+  const out=serializer.serialize(schema.nodes.doc.create(null,node));
+  assert.equal(parseMarkdown(out).doc.firstChild.textContent,code);
+});
+
+test('editing beside an image preserves all words of formatted alternative text',()=>{
+  const parsed=parseMarkdown('![The **blue** `bird` flies](a.png) here.');
+  const state=EditorState.create({doc:parsed.doc});
+  const edited=state.tr.insertText('See ',1).doc;
+  const out=serializeMarkdown(edited,parsed);
+  assert.match(out,/!\[The blue bird flies\]\(a\.png\)/);
+  assert.ok(parseMarkdown(out).doc.eq(edited));
+});
+
+test('editing preserves CR, CRLF and LF and reuses original spellings across source changes',()=>{
+  for(const eol of ['\r','\r\n','\n']){
+    const parsed=parseMarkdown(['# Title','','_italic_ &amp; **bold**',''].join(eol));
+    const reloaded=parseMarkdown('Changed in source'+eol,parsed.originals);
+    const state=EditorState.create({doc:parsed.doc});
+    const edited=state.tr.insertText('My ',1).doc;
+    const expected=['# My Title','','_italic_ &amp; **bold**',''].join(eol);
+    assert.equal(serializeMarkdown(edited,reloaded),expected);
+    assert.equal(serializeMarkdown(edited,reloaded),expected);
+  }
+});
+
+test('source ranges remain correct around a large table and a list',()=>{
+  const table='| A | B |\n| --- | --- |\n'+'| _keep_ | b |\n'.repeat(500);
+  const source='# A\n\n'+table+'\n* item\n  * nested\n';
+  const parsed=parseMarkdown(source);
+  parsed.doc.check();
+  assert.equal(parsed.doc.child(1).childCount,501);
+  const state=EditorState.create({doc:parsed.doc});
+  assert.equal(serializeMarkdown(state.tr.insertText('Title ',1).doc,parsed),source.replace('# A','# Title A'));
+});

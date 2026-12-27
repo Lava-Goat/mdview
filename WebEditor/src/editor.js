@@ -11,7 +11,8 @@ import {InputRule, inputRules, wrappingInputRule, textblockTypeInputRule, smartQ
 import {tableEditing, goToNextCell, addRowAfter, addColumnAfter, deleteRow, deleteColumn, deleteTable} from 'prosemirror-tables';
 import {gapCursor} from 'prosemirror-gapcursor';
 import {dropCursor} from 'prosemirror-dropcursor';
-import {schema, parseMarkdown, serializeMarkdown, headingSlug} from './markdown.js';
+import {schema, parseMarkdown, serializeMarkdown} from './markdown.js';
+import {presentation} from './presentation.js';
 
 let editable=true, context=parseMarkdown(''), markdown='', baseURL='mdview-file:///', view;
 // Each visit to Source mode adds a context so undoing back to an earlier load
@@ -24,8 +25,7 @@ let headings=[], findQuery='', findIndex=-1, findMatches=[];
 // demand, so saves and mode switches never see stale text.
 let markdownDirty=false, changePending=false, changeTimer=0;
 const CHANGE_DELAY=120;
-let statusDoc=null, statusCounts={words:0,characters:0}, lastOutline='';
-const WORD=/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
+let lastOutline='', presentedDoc=null, presentedQuery='', info;
 const decorationsKey=new PluginKey('presentation');
 const post=(type,values={})=>{window.webkit?.messageHandlers?.mdview?.postMessage({type,...values});};
 // A named face selected in the native Fonts panel can differ from its family's
@@ -63,17 +63,21 @@ function safeURL(value, image=false) {
 }
 function resolvedImage(src) {
   const safe=safeURL(src,true);if(!safe)return '';
-  if(safe.startsWith('file:'))return 'mdview-file://absolute'+new URL(safe).pathname;
-  if(safe.startsWith('/'))return 'mdview-file://absolute'+safe;
-  try{return new URL(safe,baseURL).href;}catch{return '';}
+  // A malformed local URL should fail only its image, never the entire load.
+  try{
+    if(/^file:/i.test(safe))return 'mdview-file://absolute'+new URL(safe).pathname;
+    if(safe.startsWith('/'))return 'mdview-file://absolute'+safe;
+    return new URL(safe,baseURL).href;
+  }catch{return '';}
 }
 function collectPresentation(doc) {
-  const decos=[],counts={};headings=[];findMatches=[];
-  doc.descendants((node,pos)=>{
-    if(node.type===schema.nodes.heading){const slug=headingSlug(node.textContent);counts[slug]=(counts[slug]||0)+1;const id=counts[slug]===1?slug:`${slug}-${counts[slug]-1}`;headings.push({id,title:node.textContent||'Untitled section',level:node.attrs.level,pos});}
-    if(node.type===schema.nodes.paragraph && node.content.size===0)decos.push(Decoration.node(pos,pos+node.nodeSize,{class:'is-empty'}));
-    if(findQuery && node.isTextblock){const text=node.textBetween(0,node.content.size,'','￼').toLocaleLowerCase(),query=findQuery.toLocaleLowerCase();let from=0;while((from=text.indexOf(query,from))>=0){findMatches.push({from:pos+1+from,to:pos+1+from+query.length});from+=Math.max(1,query.length);}}
-  });
+  if(doc!==presentedDoc || findQuery!==presentedQuery) {
+    info=presentation(doc,findQuery);
+    presentedDoc=doc;presentedQuery=findQuery;
+    headings=info.headings;findMatches=info.matches;
+    findIndex=Math.min(findIndex,findMatches.length-1);
+  }
+  const decos=info.empty.map(({from,to})=>Decoration.node(from,to,{class:'is-empty'}));
   findMatches.forEach((match,i)=>decos.push(Decoration.inline(match.from,match.to,{class:i===findIndex?'search-match search-current':'search-match'})));
   return DecorationSet.create(doc,decos);
 }
@@ -85,8 +89,7 @@ function notifySelection() {
   const state=view.state,$from=state.selection.$from;let block=$from.parent.type.name;const attrs=$from.parent.attrs;const list=[];
   for(let d=$from.depth;d>0;d--)list.push($from.node(d).type.name);
   post('selection',{bold:markActive(schema.marks.strong),italic:markActive(schema.marks.em),strike:markActive(schema.marks.strike),code:markActive(schema.marks.code),link:markActive(schema.marks.link),block,level:attrs.level||0,bulletList:list.includes('bullet_list'),orderedList:list.includes('ordered_list'),blockquote:list.includes('blockquote'),table:list.includes('table'),empty:state.selection.empty});
-  if(state.doc!==statusDoc){statusDoc=state.doc;const text=state.doc.textBetween(0,state.doc.content.size,' ');statusCounts={words:(text.match(WORD)||[]).length,characters:Array.from(text).length};}
-  post('status',{...statusCounts,canUndo:undoDepth(state)>0,canRedo:redoDepth(state)>0,matches:findMatches.length,matchIndex:findIndex+1});
+  post('status',{...info.counts,canUndo:undoDepth(state)>0,canRedo:redoDepth(state)>0,matches:findMatches.length,matchIndex:findIndex+1});
 }
 function notifyDocument(force=false) {
   const outline=headings.map(({id,title,level})=>({id,title,level})),key=JSON.stringify(outline);
@@ -167,7 +170,14 @@ view=new EditorView(document.getElementById('editor'),{
       const anchor=event.target instanceof Element?event.target.closest('a[href]'):null;
       if(!anchor||!view.dom.contains(anchor))return false;
       event.preventDefault();
-      if(!editable||event.metaKey){const href=safeURL(anchor.getAttribute('href'));if(href.startsWith('#'))window.mdview.scrollToHeading(decodeURIComponent(href.slice(1)));else if(href)post('openLink',{url:href});}
+      if(!editable||event.metaKey){
+        const href=safeURL(anchor.getAttribute('href'));
+        if(href.startsWith('#')){
+          let id=href.slice(1);
+          try{id=decodeURIComponent(id);}catch{return true;}
+          window.mdview.scrollToHeading(id);
+        }else if(href)post('openLink',{url:href});
+      }
       return true;
     }
   },
@@ -204,16 +214,19 @@ function findNext(direction=1) {
 }
 // If the parser ever rejects a document, show its text verbatim rather than nothing.
 // The original bytes still round-trip because the document is unchanged.
-function fallbackDocument(source) {
+function fallbackDocument(source, originals) {
   const raw=schema.nodes.raw_block.create({source:source.replace(/\r\n?/g,'\n').trimEnd(),kind:'Markdown'});
   const doc=schema.nodes.doc.create(null,[raw,schema.nodes.paragraph.create()]);
-  return {doc,originals:new Map(),source,originalDoc:doc};
+  return {doc,originals,source,originalDoc:doc};
 }
 window.mdview={
   load(value){
     const next=typeof value==='string'?{markdown:value}:value,source=String(next.markdown??'');
+    // Share original spellings across Source changes without accumulating copies
+    // of every previous parse or pinning nodes that have left the undo history.
+    const originals=next.preserveHistory?context.originals:new WeakMap();
     let parsed;
-    try{parsed=parseMarkdown(source);}catch(error){parsed=fallbackDocument(source);post('error',{message:String(error?.message||error)});}
+    try{parsed=parseMarkdown(source,originals);}catch(error){parsed=fallbackDocument(source,originals);post('error',{message:String(error?.message||error)});}
     baseURL=next.baseURL||baseURL;findIndex=-1;
     if(changeTimer){clearTimeout(changeTimer);changeTimer=0;}
     changePending=false;
@@ -221,7 +234,6 @@ window.mdview={
       const previousSource=currentMarkdown();
       parsed.doc=schema.nodes.doc.create({sourceVersion:++sourceVersion},parsed.doc.content);parsed.originalDoc=parsed.doc;
       sourceContexts.push({originalDoc:view.state.doc,source:previousSource});
-      for(const [node,raw] of context.originals)if(!parsed.originals.has(node))parsed.originals.set(node,raw);
       context=parsed;markdown=source;sourceContexts.push(parsed);
       if(sourceContexts.length>MAX_SOURCE_CONTEXTS)sourceContexts.splice(0,sourceContexts.length-MAX_SOURCE_CONTEXTS);
       view.dispatch(closeHistory(view.state.tr.replaceWith(0,view.state.doc.content.size,parsed.doc.content).setDocAttribute('sourceVersion',sourceVersion).setMeta('externalLoad',true)));
