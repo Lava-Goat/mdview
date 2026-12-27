@@ -51,14 +51,20 @@ final class MarkdownDocument: NSDocument {
         addWindowController(MarkdownWindowController(markdownDocument: self))
     }
     override func data(ofType typeName: String) throws -> Data {
-        if let originalData, markdown == originalText { return originalData }
-        guard let body = markdown.data(using: encoding.stringEncoding) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+        // Swift String equality folds canonically equivalent Unicode sequences.
+        // A source edit can intentionally change just the underlying scalars.
+        if let originalData, let originalText, markdown.utf8.elementsEqual(originalText.utf8) { return originalData }
+        guard !markdown.utf8.contains(0), let body = markdown.data(using: encoding.stringEncoding) else {
+            throw CocoaError(.fileWriteInapplicableStringEncoding)
+        }
         return encoding.byteOrderMark + body
     }
     override func read(from data: Data, ofType typeName: String) throws {
         let detected = TextEncoding.detect(data)
         let payload = data.dropFirst(detected.byteOrderMark.count)
-        guard let text = String(data: payload, encoding: detected.stringEncoding), !text.contains("\0") else {
+        // Foundation silently drops the last byte of odd-length UTF-16 input.
+        guard (detected == .utf8 || detected == .utf8BOM || payload.count.isMultiple(of: 2)),
+              let text = String(data: payload, encoding: detected.stringEncoding), !text.utf8.contains(0) else {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadInapplicableStringEncodingError, userInfo: [NSLocalizedDescriptionKey: "This file isn’t readable Markdown.", NSLocalizedRecoverySuggestionErrorKey: "Save the file as UTF-8 or UTF-16 text, then open it again."])
         }
         markdown = text
@@ -68,7 +74,7 @@ final class MarkdownDocument: NSDocument {
         for controller in windowControllers { (controller as? MarkdownWindowController)?.reloadDocument() }
     }
     func acceptChange(_ value: String) {
-        guard value != markdown else { return }
+        guard !value.utf8.elementsEqual(markdown.utf8) else { return }
         markdown = value
         updateChangeCount(.changeDone)
     }
@@ -77,10 +83,21 @@ final class MarkdownDocument: NSDocument {
             super.canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
             return
         }
-        controller.flushEditorResult { [weak self] error in
-            if let error { NSApp.presentError(error); return }
-            self?.canCloseAfterFlushing(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+        controller.flushEditorResult { [self] error in
+            if let error {
+                NSApp.presentError(error)
+                reportCancelledClose(to: delegate, selector: shouldCloseSelector, contextInfo: contextInfo)
+                return
+            }
+            canCloseAfterFlushing(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
         }
+    }
+    // Close All and Quit wait for this three-argument NSDocument callback even on failure.
+    func reportCancelledClose(to delegate: Any, selector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
+        guard let selector, let receiver = delegate as? NSObject, receiver.responds(to: selector),
+              let implementation = receiver.method(for: selector) else { return }
+        typealias Reply = @convention(c) (AnyObject, Selector, NSDocument, ObjCBool, UnsafeMutableRawPointer?) -> Void
+        unsafeBitCast(implementation, to: Reply.self)(receiver, selector, self, false, contextInfo)
     }
     private func canCloseAfterFlushing(withDelegate delegate: Any, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
         super.canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
@@ -99,10 +116,12 @@ final class MarkdownDocument: NSDocument {
     private func saveAfterFlushing(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType, completionHandler: @escaping (Error?) -> Void) {
         super.save(to: url, ofType: typeName, for: saveOperation, completionHandler: completionHandler)
     }
-    override func write(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType, originalContentsURL absoluteOriginalContentsURL: URL?) throws {
-        try super.write(to: url, ofType: typeName, for: saveOperation, originalContentsURL: absoluteOriginalContentsURL)
-        DispatchQueue.main.async { [weak self] in
-            for controller in self?.windowControllers ?? [] { (controller as? MarkdownWindowController)?.documentLocationChanged() }
+    override var fileURL: URL? {
+        didSet {
+            guard oldValue?.deletingLastPathComponent() != fileURL?.deletingLastPathComponent() else { return }
+            DispatchQueue.main.async { [weak self] in
+                for controller in self?.windowControllers ?? [] { (controller as? MarkdownWindowController)?.documentLocationChanged() }
+            }
         }
     }
     override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {

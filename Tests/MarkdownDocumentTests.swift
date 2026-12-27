@@ -2,6 +2,7 @@
 // Copyright © 2026 Lava Goat Software
 import XCTest
 import AppKit
+import WebKit
 @testable import mdview
 
 @MainActor
@@ -48,6 +49,46 @@ final class MarkdownDocumentTests: XCTestCase {
         let document = MarkdownDocument()
         XCTAssertThrowsError(try document.read(from: Data([0xFF, 0xFF, 0xFF]), ofType: markdownType),
                              "Invalid encoded text must be rejected instead of silently replacing bytes.")
+    }
+
+    func testTruncatedUTF16IsRejected() {
+        let document = MarkdownDocument()
+        for bytes: [UInt8] in [[0xff, 0xfe, 65, 0, 66], [0xfe, 0xff, 0, 65, 0]] {
+            XCTAssertThrowsError(try document.read(from: Data(bytes), ofType: markdownType))
+        }
+    }
+
+    func testSaveRejectsNulThatWouldPreventReopening() throws {
+        let document = MarkdownDocument()
+        document.acceptChange("Hello\0there")
+        XCTAssertThrowsError(try document.data(ofType: markdownType))
+    }
+
+    func testCanonicallyEquivalentEditsChangeBytes() throws {
+        let document = MarkdownDocument()
+        let original = Data("café".utf8)
+        try document.read(from: original, ofType: markdownType)
+        document.acceptChange("cafe\u{301}")
+        XCTAssertTrue(document.isDocumentEdited)
+        XCTAssertEqual(try document.data(ofType: markdownType), Data("cafe\u{301}".utf8))
+        document.acceptChange("café")
+        XCTAssertEqual(try document.data(ofType: markdownType), original)
+    }
+
+    func testCloseCancellationRepliesToAppKit() {
+        final class Delegate: NSObject {
+            var reply: Bool?
+            var context: UnsafeMutableRawPointer?
+            @objc func document(_ doc: NSDocument, shouldClose: Bool, contextInfo: UnsafeMutableRawPointer?) {
+                reply = shouldClose
+                context = contextInfo
+            }
+        }
+        let delegate = Delegate()
+        let context = Unmanaged.passUnretained(delegate).toOpaque()
+        MarkdownDocument().reportCancelledClose(to: delegate, selector: #selector(Delegate.document(_:shouldClose:contextInfo:)), contextInfo: context)
+        XCTAssertEqual(delegate.reply, false)
+        XCTAssertEqual(delegate.context, context)
     }
 
     func testReadingDifferentFilesDoesNotReusePreviousOriginalBytes() throws {
@@ -131,6 +172,22 @@ final class EncodingPreservationTests: XCTestCase {
 }
 
 final class SourceOutlineTests: XCTestCase {
+    func testOpeningDividerAndStackedUnderlines() {
+        XCTAssertEqual(SourceOutline.headings(in: "---\n\n# Real\n").map(\.title), ["Real"])
+        XCTAssertEqual(SourceOutline.headings(in: "Title\n===\n---\n").map(\.title), ["Title"])
+        XCTAssertEqual(SourceOutline.headings(in: "---\r\n# Hidden\r\n...\r\n# Real").map(\.title), ["Real"])
+        XCTAssertTrue(SourceOutline.headings(in: "\tcode\n===\n").isEmpty)
+    }
+
+    func testSourceFindWrapsWithoutOverlappingOrLosingUnicodeOffsets() {
+        let matches = SourceMatches("aa", in: "aaa 👋 AA")
+        XCTAssertEqual(matches.ranges, [NSRange(location: 0, length: 2), NSRange(location: 7, length: 2)])
+        XCTAssertEqual(matches.index(from: matches.ranges[0], backwards: true), 1)
+        XCTAssertEqual(matches.index(from: matches.ranges[1], backwards: false), 0)
+        XCTAssertEqual(matches.index(from: matches.ranges[1], backwards: true), 0)
+        XCTAssertEqual(matches.index(from: NSRange(location: 3, length: 0), backwards: false), 1)
+        XCTAssertNil(SourceMatches("x", in: "").index(from: NSRange(), backwards: false))
+    }
     func testATXHeadingsWithClosingHashesAndLevels() {
         let source = "# Title #\n\ntext\n\n## Second ##   \n####### not a heading\n#NoSpace\n###### Six\n"
         let headings = SourceOutline.headings(in: source)
@@ -194,6 +251,25 @@ final class TypographyTests: XCTestCase {
         XCTAssertTrue(TypographySettings.font(for: .reading).pointSize == 18, "Changing the source font must not touch the reading font.")
     }
 
+    func testZoomAffectsOnlyTheCurrentView() {
+        let document = MarkdownDocument()
+        let controller = MarkdownWindowController(markdownDocument: document)
+        defer { controller.close() }
+        let menu = NSMenuItem()
+        menu.tag = 2
+        controller.selectMode(menu)
+        controller.increaseTextSize(nil)
+        XCTAssertEqual(TypographySettings.current["sourceFontSize"] as? Double, 16)
+        XCTAssertEqual(TypographySettings.current["fontSize"] as? Double, 18)
+        controller.resetTextSize(nil)
+        XCTAssertEqual(TypographySettings.current["sourceFontSize"] as? Double, 15)
+        menu.tag = 0
+        controller.selectMode(menu)
+        controller.decreaseTextSize(nil)
+        XCTAssertEqual(TypographySettings.current["fontSize"] as? Double, 17)
+        XCTAssertEqual(TypographySettings.current["sourceFontSize"] as? Double, 15)
+    }
+
     func testChoosingAFamilyClearsTheInstalledFaceForThatTargetOnly() {
         TypographySettings.setFont(NSFont(name: "Menlo-Bold", size: 14)!, for: .source)
         TypographySettings.setFont(NSFont(name: "Georgia-Italic", size: 20)!, for: .reading)
@@ -226,5 +302,61 @@ final class TypographyTests: XCTestCase {
         TypographyStyles.save("Paper")
         XCTAssertEqual(TypographyStyles.all.filter { $0.name == "Paper" }.count, 1)
         XCTAssertEqual(TypographyStyles.all.first { $0.name == "Paper" }?.settings["contentWidth"] as? Double, 800)
+    }
+}
+
+@MainActor
+final class EditorIntegrationTests: XCTestCase {
+    private func find<View: NSView>(_ type: View.Type, in root: NSView?) -> View? {
+        if let match = root as? View { return match }
+        for child in root?.subviews ?? [] {
+            if let match = find(type, in: child) { return match }
+        }
+        return nil
+    }
+
+    private func waitFor(_ condition: () async throws -> Bool) async throws {
+        for _ in 0..<200 {
+            if try await condition() { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw CocoaError(.executableNotLoadable)
+    }
+
+    func testVisualEditsAndFailedReloadKeepTheLatestText() async throws {
+        let document = MarkdownDocument()
+        document.markdown = "# Heading\r\n\r\nHello\r\n"
+        let controller = MarkdownWindowController(markdownDocument: document)
+        defer { controller.close() }
+        let web = try XCTUnwrap(find(EditorWebView.self, in: controller.window?.contentView))
+        let source = try XCTUnwrap(find(NSTextView.self, in: controller.window?.contentView))
+        let menu = NSMenuItem()
+        menu.tag = 1
+        controller.selectMode(menu)
+        try await waitFor {
+            try await web.evaluateJavaScript("window.mdview?.getMarkdown() ?? ''") as? String == document.markdown
+        }
+        let applied = try await web.evaluateJavaScript("window.mdview.find('Hello'); window.mdview.command('bold')")
+        XCTAssertEqual(applied as? Bool, true)
+        menu.tag = 2
+        controller.selectMode(menu)
+        try await waitFor { web.isHidden }
+        XCTAssertEqual(document.markdown, "# Heading\r\n\r\n**Hello**\r\n")
+        XCTAssertEqual(source.string, "# Heading\n\n**Hello**\n")
+        source.insertText("More\n", replacementRange: NSRange(location: (source.string as NSString).length, length: 0))
+        let expected = "# Heading\r\n\r\n**Hello**\r\nMore\r\n"
+        XCTAssertEqual(document.markdown, expected)
+        // Simulate a renderer returning false, leaving its old buffer in memory.
+        _ = try await web.evaluateJavaScript("window.mdview.load = () => false; true")
+        menu.tag = 1
+        controller.selectMode(menu)
+        let error = await withCheckedContinuation { resume in
+            controller.flushEditorResult { resume.resume(returning: $0) }
+        }
+        XCTAssertNotNil(error)
+        try await waitFor { web.isHidden }
+        XCTAssertEqual(document.markdown, expected)
+        XCTAssertEqual(source.string, "# Heading\n\n**Hello**\nMore\n")
+        XCTAssertEqual(try document.data(ofType: MarkdownDocument.markdownType), Data(expected.utf8))
     }
 }
